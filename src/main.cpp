@@ -579,6 +579,13 @@ AimDelta select_primary_aim(const FrameMetrics& metrics,
     return best;
 }
 
+std::string to_lower(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
 void open_ttl_serial(const Args& args, tav_pose::TtlSerial& serial) {
     const std::string low = to_lower(args.serial_dev);
     if (low == "off" || low == "none" || low == "false" || low == "0") {
@@ -646,13 +653,6 @@ void draw_hud(cv::Mat& vis,
         cv::putText(vis, ttl_buf, cv::Point(12, 52), cv::FONT_HERSHEY_SIMPLEX,
                     0.52, cv::Scalar(0, 220, 255), 1, cv::LINE_AA);
     }
-}
-
-std::string to_lower(std::string s) {
-    for (char& c : s) {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return s;
 }
 
 int fourcc_from_str(const std::string& code) {
