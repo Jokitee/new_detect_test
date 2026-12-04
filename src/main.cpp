@@ -1,5 +1,6 @@
 #include "tav_pose/mv_camera.hpp"
 #include "tav_pose/sparse_edge_pose.hpp"
+#include "tav_pose/ttl_serial.hpp"
 #include "tav_pose/yolo_detector.hpp"
 
 #include <opencv2/calib3d.hpp>
@@ -115,6 +116,16 @@ struct Args {
     int redetect_every = 15;
     int max_targets = 0;    // <= 0 -> solve all detections (in parallel); > 0 -> cap top-K
     int threads = 0;        // > 0 -> cv::setNumThreads(threads)
+
+    // TTL UART & Camera-relative-to-IMU extrinsic (mm; FLU: X=forward/optical-out, Y=left, Z=up)
+    std::string serial_dev = "auto";  // "auto" | "off" | "/dev/ttyUSB0"
+    int serial_baud = 115200;
+    bool serial_explicit = false;
+    bool serial_newline = false;
+    bool serial_zero_on_lost = false;
+    double cam_offset_x_mm = 124.0;   // Camera is 124mm forward of IMU along optical axis (+X)
+    double cam_offset_y_mm = 0.0;     // Coplanar in XOZ plane (0mm left/right)
+    double cam_offset_z_mm = 84.0;    // Camera is 84mm above IMU (+Z outward from Earth)
 };
 
 void print_usage() {
@@ -162,6 +173,13 @@ void print_usage() {
         << "  --threads <int>      Optional cv::setNumThreads(N) (e.g. 1 if VM OpenCV hangs)\n"
         << "  --gpu <auto|on|off>  OpenCV DNN GPU acceleration (default auto: CUDA/OpenCL if faster)\n"
         << "  --cpu                Force CPU-only inference (alias for --gpu off)\n"
+        << "  --serial <dev|auto|off> TTL UART device (default auto in camera mode: /dev/ttyUSB0,/dev/ttyACM0)\n"
+        << "  --baud <int>         TTL UART baud rate (default 115200)\n"
+        << "  --serial-nl          Append '\\n' after `r yaw pitch #`\n"
+        << "  --serial-zero-lost   Send `r 0.00 0.00 #` when no valid target is detected\n"
+        << "  --cam-imu-x <mm>     Camera X offset relative to IMU forward (+124.0 mm)\n"
+        << "  --cam-imu-y <mm>     Camera Y offset relative to IMU left (0.0 mm)\n"
+        << "  --cam-imu-z <mm>     Camera Z offset relative to IMU up (+84.0 mm)\n"
         << "  --show               Display cv::imshow window (already enabled by default in camera/video mode)\n"
         << "  --no-show            Disable cv::imshow window (headless recording)\n";
 }
@@ -220,6 +238,15 @@ Args parse_args(int argc, char** argv) {
         else if (k == "--threads") a.threads = std::max(1, std::stoi(next()));
         else if (k == "--gpu") a.gpu_mode = tav_pose::parse_gpu_mode(next());
         else if (k == "--cpu") a.gpu_mode = tav_pose::GpuMode::Off;
+        else if (k == "--serial") {
+            a.serial_dev = next();
+            a.serial_explicit = true;
+        } else if (k == "--baud") a.serial_baud = std::stoi(next());
+        else if (k == "--serial-nl") a.serial_newline = true;
+        else if (k == "--serial-zero-lost") a.serial_zero_on_lost = true;
+        else if (k == "--cam-imu-x") a.cam_offset_x_mm = std::stod(next());
+        else if (k == "--cam-imu-y") a.cam_offset_y_mm = std::stod(next());
+        else if (k == "--cam-imu-z") a.cam_offset_z_mm = std::stod(next());
         else if (k == "--bgr") a.use_bgr = true;
         else if (k == "--show") a.force_show = true;
         else if (k == "--no-show") a.no_show = true;
@@ -481,18 +508,144 @@ FrameMetrics process_frame(const cv::Mat& frame,
     return metrics;
 }
 
+struct AimDelta {
+    bool valid = false;
+    double dyaw_deg = 0.0;    // Left positive, right negative
+    double dpitch_deg = 0.0;  // Down positive, up negative
+    double dist_mm = 0.0;
+};
+
+AimDelta compute_gimbal_aim_delta(const cv::Vec3d& tvec_mm,
+                                  const Args& args,
+                                  const tav_pose::GimbalFeedback& fb) {
+    AimDelta out;
+    if (!std::isfinite(tvec_mm[0]) || !std::isfinite(tvec_mm[1]) ||
+        !std::isfinite(tvec_mm[2]) || tvec_mm[2] <= 1.0) {
+        return out;
+    }
+    // OpenCV camera frame (+x right, +y down, +z forward) ->
+    // IMU body frame (+X forward, +Y left, +Z up / outward from Earth center).
+    const double xb = tvec_mm[2] + args.cam_offset_x_mm;
+    const double yb = -tvec_mm[0] + args.cam_offset_y_mm;
+    const double zb = -tvec_mm[1] + args.cam_offset_z_mm;
+    if (xb <= 1.0) return out;
+
+    double xw = xb;
+    const double yw = yb;
+    double zw = zb;
+    double cur_pitch_deg = 0.0;
+    if (fb.valid && std::isfinite(fb.pitch_deg)) {
+        cur_pitch_deg = fb.pitch_deg;
+        constexpr double kDeg2Rad = 3.14159265358979323846 / 180.0;
+        const double th = cur_pitch_deg * kDeg2Rad;  // down positive -> +theta around +Y (left)
+        const double c = std::cos(th);
+        const double s = std::sin(th);
+        const double xr = c * xb + s * zb;
+        const double zr = -s * xb + c * zb;
+        if (xr > 1.0) {
+            xw = xr;
+            zw = zr;
+        }
+    }
+
+    constexpr double kRad2Deg = 180.0 / 3.14159265358979323846;
+    const double target_yaw_delta = std::atan2(yw, xw) * kRad2Deg;                 // left(+), right(-)
+    const double target_world_pitch = -std::atan2(zw, std::hypot(xw, yw)) * kRad2Deg;  // down(+), up(-)
+    out.valid = true;
+    out.dyaw_deg = target_yaw_delta;
+    out.dpitch_deg = target_world_pitch - cur_pitch_deg;
+    out.dist_mm = std::sqrt(xb * xb + yb * yb + zb * zb);
+    return out;
+}
+
+AimDelta select_primary_aim(const FrameMetrics& metrics,
+                            const Args& args,
+                            const tav_pose::GimbalFeedback& fb,
+                            size_t* out_idx = nullptr) {
+    AimDelta best;
+    double best_ang = 1e9;
+    for (size_t i = 0; i < metrics.targets.size(); ++i) {
+        const auto& item = metrics.targets[i];
+        if (!item.pose.valid) continue;
+        const AimDelta d = compute_gimbal_aim_delta(item.pose.tvec, args, fb);
+        if (!d.valid) continue;
+        const double ang = std::hypot(d.dyaw_deg, d.dpitch_deg);
+        if (!best.valid || ang < best_ang) {
+            best = d;
+            best_ang = ang;
+            if (out_idx) *out_idx = i;
+        }
+    }
+    return best;
+}
+
+void open_ttl_serial(const Args& args, tav_pose::TtlSerial& serial) {
+    const std::string low = to_lower(args.serial_dev);
+    if (low == "off" || low == "none" || low == "false" || low == "0") {
+        return;
+    }
+    if (low == "auto") {
+        if (args.mode == InputMode::Camera || args.mode == InputMode::Video) {
+            if (serial.open_auto(args.serial_baud)) {
+                std::cout << "[Init] TTL Serial: " << serial.device_path()
+                          << " (" << serial.baud() << " baud, cam->IMU=("
+                          << args.cam_offset_x_mm << "," << args.cam_offset_y_mm
+                          << "," << args.cam_offset_z_mm << ")mm)" << std::endl;
+            } else {
+                std::cout << "[Init] TTL Serial: not found on auto-probe (vision-only)" << std::endl;
+            }
+        }
+        return;
+    }
+    std::string err;
+    if (serial.open(args.serial_dev, args.serial_baud, &err)) {
+        std::cout << "[Init] TTL Serial: " << serial.device_path()
+                  << " (" << serial.baud() << " baud, cam->IMU=("
+                  << args.cam_offset_x_mm << "," << args.cam_offset_y_mm
+                  << "," << args.cam_offset_z_mm << ")mm)" << std::endl;
+    } else {
+        std::cerr << "[Warn] TTL Serial open failed (" << args.serial_dev << "): "
+                  << err << " (continuing without serial)" << std::endl;
+    }
+}
+
 void draw_hud(cv::Mat& vis,
               long long frame_idx,
               double fps,
               const FrameMetrics& metrics,
-              size_t valid_count) {
-    char hud[192];
+              size_t valid_count,
+              const AimDelta& aim,
+              const tav_pose::GimbalFeedback& fb,
+              bool serial_open) {
+    char hud[224];
     std::snprintf(hud, sizeof(hud),
                   "Frame %lld | FPS %.1f | %s %.1fms | M1 %.2fms | targets %zu",
                   frame_idx, fps, metrics.used_tracking ? "TRK" : "DET",
                   metrics.det_ms, metrics.pose_ms, valid_count);
     cv::putText(vis, hud, cv::Point(12, 26), cv::FONT_HERSHEY_SIMPLEX,
                 0.6, cv::Scalar(0, 255, 0), 2, cv::LINE_AA);
+
+    if (aim.valid || fb.valid || serial_open) {
+        char ttl_buf[224];
+        if (aim.valid && fb.valid) {
+            std::snprintf(ttl_buf, sizeof(ttl_buf),
+                          "TTL %s: TX [r %+.2f %+.2f #] | RX (%.2f, %.2f)*",
+                          serial_open ? "ON" : "SIM", aim.dyaw_deg, aim.dpitch_deg,
+                          fb.yaw_deg, fb.pitch_deg);
+        } else if (aim.valid) {
+            std::snprintf(ttl_buf, sizeof(ttl_buf),
+                          "TTL %s: TX [r %+.2f %+.2f #] | RX (none)",
+                          serial_open ? "ON" : "SIM", aim.dyaw_deg, aim.dpitch_deg);
+        } else if (fb.valid) {
+            std::snprintf(ttl_buf, sizeof(ttl_buf),
+                          "TTL %s: TX (no target) | RX (%.2f, %.2f)*",
+                          serial_open ? "ON" : "SIM", fb.yaw_deg, fb.pitch_deg);
+        } else {
+            std::snprintf(ttl_buf, sizeof(ttl_buf), "TTL ON: waiting target / RX *");
+        }
+        cv::putText(vis, ttl_buf, cv::Point(12, 52), cv::FONT_HERSHEY_SIMPLEX,
+                    0.52, cv::Scalar(0, 220, 255), 1, cv::LINE_AA);
+    }
 }
 
 std::string to_lower(std::string s) {
@@ -649,6 +802,12 @@ int run_image_mode(const Args& args,
     const FrameMetrics metrics = process_frame(
         work_bgr, gray, detector, bank, K, args, corner_prior, nullptr, vis);
 
+    tav_pose::TtlSerial serial;
+    if (args.serial_explicit) {
+        open_ttl_serial(args, serial);
+    }
+    const tav_pose::GimbalFeedback fb = serial.latest_feedback();
+
     std::printf("Image: %s (%dx%d), f=%.1f px, detections=%zu, det_time=%.2f ms\n",
                 args.image_path.c_str(), gray.cols, gray.rows, K.fx,
                 metrics.targets.size(), metrics.det_ms);
@@ -660,6 +819,7 @@ int run_image_mode(const Args& args,
                         i, item.det.cls_name.c_str(), item.det.conf);
             continue;
         }
+        const AimDelta aim = compute_gimbal_aim_delta(item.pose.tvec, args, fb);
         const char* mode_tag =
             (!corner_prior || corner_prior->empty()) ? "Pure-M1" :
             (item.pose.used_fallback ? "Hybrid->M1-FB" : (args.fast_1d ? "Hybrid-O1n" : "Hybrid-Bpe"));
@@ -677,6 +837,9 @@ int run_image_mode(const Args& args,
                     item.pose.mirror_gap, item.pose.solve_ms,
                     item.pose.timing.corner_ms, item.pose.timing.ippe_ms,
                     item.pose.timing.roi_prep_ms, item.pose.timing.edge_ms);
+        if (aim.valid) {
+            std::printf("      TTL Aim: r %.2f %.2f #\n", aim.dyaw_deg, aim.dpitch_deg);
+        }
 
         if (args.bench_runs > 0 && item.tpl) {
             if (corner_prior && !corner_prior->empty()) {
@@ -736,6 +899,15 @@ int run_image_mode(const Args& args,
         }
     }
 
+    if (serial.is_open()) {
+        const AimDelta primary = select_primary_aim(metrics, args, fb);
+        if (primary.valid) {
+            serial.send_aim_delta(primary.dyaw_deg, primary.dpitch_deg, args.serial_newline);
+        } else if (args.serial_zero_on_lost) {
+            serial.send_aim_delta(0.0, 0.0, args.serial_newline);
+        }
+    }
+
     std::string out_path = args.out_path;
     if (out_path.empty()) {
         out_path = "out/cpp_pred_" + fs::path(args.image_path).stem().string() + ".png";
@@ -791,6 +963,9 @@ int run_stream_mode(const Args& args,
             out_path = "out/video_pred_" + fs::path(args.video_path).stem().string() + ".avi";
         }
     }
+
+    tav_pose::TtlSerial serial;
+    open_ttl_serial(args, serial);
 
     cv::VideoWriter writer;
     TrackState track_state;
@@ -886,6 +1061,16 @@ int run_stream_mode(const Args& args,
             frame, gray, detector, bank, K, args, corner_prior,
             args.track ? &track_state : nullptr, vis, frame_idx == 0);
 
+        const tav_pose::GimbalFeedback fb = serial.latest_feedback();
+        const AimDelta primary = select_primary_aim(metrics, args, fb);
+        if (serial.is_open()) {
+            if (primary.valid) {
+                serial.send_aim_delta(primary.dyaw_deg, primary.dpitch_deg, args.serial_newline);
+            } else if (args.serial_zero_on_lost) {
+                serial.send_aim_delta(0.0, 0.0, args.serial_newline);
+            }
+        }
+
         const auto now_tick = std::chrono::steady_clock::now();
         const double loop_s = std::chrono::duration<double>(now_tick - prev_tick).count();
         prev_tick = now_tick;
@@ -896,7 +1081,7 @@ int run_stream_mode(const Args& args,
         for (const auto& t : metrics.targets) {
             if (t.pose.valid) ++valid_count;
         }
-        draw_hud(vis, frame_idx + 1, ema_fps, metrics, valid_count);
+        draw_hud(vis, frame_idx + 1, ema_fps, metrics, valid_count, primary, fb, serial.is_open());
         if (frame_idx == 0) {
             std::cout << "[Trace] Frame 0 calling writer.write..." << std::endl;
         }
@@ -907,9 +1092,16 @@ int run_stream_mode(const Args& args,
         ++frame_idx;
 
         if (frame_idx == 1 || frame_idx % 30 == 0) {
-            std::printf("[Frame %lld] fps=%.1f targets=%zu det=%.1fms m1=%.2fms (%s)\n",
-                        frame_idx, ema_fps, valid_count, metrics.det_ms, metrics.pose_ms,
-                        metrics.used_tracking ? "TRACK" : "COLD");
+            if (primary.valid) {
+                std::printf("[Frame %lld] fps=%.1f targets=%zu det=%.1fms m1=%.2fms (%s) | TTL [r %.2f %.2f #] rx=(%.2f,%.2f)*\n",
+                            frame_idx, ema_fps, valid_count, metrics.det_ms, metrics.pose_ms,
+                            metrics.used_tracking ? "TRACK" : "COLD",
+                            primary.dyaw_deg, primary.dpitch_deg, fb.yaw_deg, fb.pitch_deg);
+            } else {
+                std::printf("[Frame %lld] fps=%.1f targets=%zu det=%.1fms m1=%.2fms (%s)\n",
+                            frame_idx, ema_fps, valid_count, metrics.det_ms, metrics.pose_ms,
+                            metrics.used_tracking ? "TRACK" : "COLD");
+            }
             std::fflush(stdout);
         }
 
@@ -931,6 +1123,7 @@ int run_stream_mode(const Args& args,
     if (writer.isOpened()) {
         writer.release();
     }
+    serial.close();
     mv_cam.close();
     if (video_cap.isOpened()) {
         video_cap.release();

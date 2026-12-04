@@ -81,3 +81,13 @@ xmake run new_detect_test --video input.mp4 --out out/pred.avi --show
 xmake run new_detect_test --image ../../Photo/261118.jpg --bench 50
 xmake run new_detect_test --image ../../Photo/IMG_20261117141856.jpg --roi 305,108,464,431 --cls 3
 ```
+
+### 4. TTL Serial Output & Gimbal Feedback Protocol
+
+- **TX Format** (relative aim deltas in degrees, at `115200` baud `8N1`):
+  `r <dyaw_deg> <dpitch_deg> #`  
+  (`yaw`: left `+`, right `-`; `pitch`: down `+`, up `-`; `--serial-nl` appends `\n`, `--serial-zero-lost` transmits `r 0.00 0.00 #` on missed frames).
+- **RX Format** (current world gimbal angles in degrees):
+  `yaw  pitch *`
+- **Camera-to-IMU Extrinsic Offset**: camera sits in the `XOZ` plane `+124 mm` forward (`+X`) and `+84 mm` above (`+Z`, Earth-outward positive) the IMU (`--cam-imu-x 124 --cam-imu-y 0 --cam-imu-z 84`), combined with received world `pitch` for horizontal aiming transform.
+- **Serial Device Selection**: `--serial auto` (default in camera/video mode, probes `/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyAMA0`, runs vision-only cleanly if absent), `--serial /dev/ttyUSB0`, or `--serial off`.

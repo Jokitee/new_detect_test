@@ -1,0 +1,276 @@
+#include "tav_pose/ttl_serial.hpp"
+
+#include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#ifdef __linux__
+#include <fcntl.h>
+#include <poll.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+namespace tav_pose {
+namespace {
+
+#ifdef __linux__
+speed_t baud_to_speed(int baud) {
+    switch (baud) {
+        case 9600: return B9600;
+        case 19200: return B19200;
+        case 38400: return B38400;
+        case 57600: return B57600;
+        case 115200: return B115200;
+        case 230400: return B230400;
+        case 460800: return B460800;
+        case 921600: return B921600;
+        default: return B0;
+    }
+}
+#endif
+
+}  // namespace
+
+TtlSerial::~TtlSerial() {
+    close();
+}
+
+bool TtlSerial::open(const std::string& device_path, int baud, std::string* err_out) {
+    close();
+#ifndef __linux__
+    (void)device_path;
+    (void)baud;
+    if (err_out) *err_out = "POSIX termios TTL serial is only supported on Linux";
+    return false;
+#else
+    if (device_path.empty()) {
+        if (err_out) *err_out = "Empty serial device path";
+        return false;
+    }
+    const speed_t spd = baud_to_speed(baud);
+    if (spd == B0) {
+        if (err_out) *err_out = "Unsupported baud rate: " + std::to_string(baud);
+        return false;
+    }
+
+    const int fd = ::open(device_path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) {
+        if (err_out) *err_out = std::strerror(errno);
+        return false;
+    }
+
+    struct termios tty {};
+    if (::tcgetattr(fd, &tty) != 0) {
+        if (err_out) *err_out = std::strerror(errno);
+        ::close(fd);
+        return false;
+    }
+
+    ::cfmakeraw(&tty);
+    ::cfsetispeed(&tty, spd);
+    ::cfsetospeed(&tty, spd);
+
+    tty.c_cflag &= ~PARENB;
+    tty.c_cflag &= ~CSTOPB;
+    tty.c_cflag &= ~CSIZE;
+    tty.c_cflag |= CS8;
+#ifdef CRTSCTS
+    tty.c_cflag &= ~CRTSCTS;
+#endif
+    tty.c_cflag |= (CLOCAL | CREAD);
+
+    tty.c_iflag &= ~(IXON | IXOFF | IXANY);
+    tty.c_cc[VMIN] = 0;
+    tty.c_cc[VTIME] = 0;
+
+    if (::tcsetattr(fd, TCSANOW, &tty) != 0) {
+        if (err_out) *err_out = std::strerror(errno);
+        ::close(fd);
+        return false;
+    }
+    ::tcflush(fd, TCIOFLUSH);
+
+    device_path_ = device_path;
+    baud_ = baud;
+    {
+        std::lock_guard<std::mutex> lk(rx_mutex_);
+        rx_buf_.clear();
+        feedback_ = GimbalFeedback{};
+    }
+    fd_.store(fd);
+    running_.store(true);
+    rx_thread_ = std::thread(&TtlSerial::rx_loop, this);
+    return true;
+#endif
+}
+
+bool TtlSerial::open_auto(int baud) {
+    static const char* kCandidates[] = {
+        "/dev/ttyUSB0",
+        "/dev/ttyUSB1",
+        "/dev/ttyACM0",
+        "/dev/ttyACM1",
+        "/dev/ttyAMA0",
+    };
+    for (const char* dev : kCandidates) {
+        if (open(dev, baud, nullptr)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void TtlSerial::close() {
+    running_.store(false);
+    const int fd = fd_.exchange(-1);
+    if (rx_thread_.joinable()) {
+        rx_thread_.join();
+    }
+#ifdef __linux__
+    if (fd >= 0) {
+        ::close(fd);
+    }
+#else
+    (void)fd;
+#endif
+}
+
+bool TtlSerial::send_aim_delta(double dyaw_deg, double dpitch_deg, bool append_newline) {
+    if (!std::isfinite(dyaw_deg) || !std::isfinite(dpitch_deg)) return false;
+#ifndef __linux__
+    (void)append_newline;
+    return false;
+#else
+    const int fd = fd_.load();
+    if (fd < 0) return false;
+
+    char msg[64];
+    const int n = std::snprintf(
+        msg, sizeof(msg),
+        append_newline ? "r %.2f %.2f #\n" : "r %.2f %.2f #",
+        dyaw_deg, dpitch_deg);
+    if (n <= 0 || n >= static_cast<int>(sizeof(msg))) return false;
+
+    std::lock_guard<std::mutex> lk(tx_mutex_);
+    size_t sent = 0;
+    while (sent < static_cast<size_t>(n)) {
+        const ssize_t w = ::write(fd, msg + sent, static_cast<size_t>(n) - sent);
+        if (w > 0) {
+            sent += static_cast<size_t>(w);
+            continue;
+        }
+        if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            struct pollfd pfd {fd, POLLOUT, 0};
+            if (::poll(&pfd, 1, 5) <= 0) break;
+            continue;
+        }
+        return false;
+    }
+    return sent == static_cast<size_t>(n);
+#endif
+}
+
+GimbalFeedback TtlSerial::latest_feedback() const {
+    std::lock_guard<std::mutex> lk(rx_mutex_);
+    return feedback_;
+}
+
+void TtlSerial::feed_rx_bytes_for_test(const std::string& chunk) {
+    process_rx_bytes(chunk.data(), chunk.size());
+}
+
+bool TtlSerial::try_parse_packet(const std::string& pkt, double& out_yaw, double& out_pitch) {
+    const char* p = pkt.c_str();
+    const char* end = p + pkt.size();
+
+    auto skip_to_number = [&](const char*& cur) -> bool {
+        while (cur < end) {
+            const unsigned char uc = static_cast<unsigned char>(*cur);
+            if (std::isdigit(uc)) return true;
+            if ((*cur == '+' || *cur == '-' || *cur == '.') &&
+                (cur + 1 < end) &&
+                (std::isdigit(static_cast<unsigned char>(cur[1])) || cur[1] == '.')) {
+                return true;
+            }
+            ++cur;
+        }
+        return false;
+    };
+
+    if (!skip_to_number(p)) return false;
+    char* next1 = nullptr;
+    const double y = std::strtod(p, &next1);
+    if (next1 == p || !std::isfinite(y)) return false;
+
+    p = next1;
+    if (!skip_to_number(p)) return false;
+    char* next2 = nullptr;
+    const double pt = std::strtod(p, &next2);
+    if (next2 == p || !std::isfinite(pt)) return false;
+
+    out_yaw = y;
+    out_pitch = pt;
+    return true;
+}
+
+void TtlSerial::process_rx_bytes(const char* data, size_t len) {
+    if (!data || len == 0) return;
+
+    std::lock_guard<std::mutex> lk(rx_mutex_);
+    rx_buf_.append(data, len);
+    if (rx_buf_.size() > 1024) {
+        rx_buf_.erase(0, rx_buf_.size() - 512);
+    }
+
+    for (;;) {
+        const size_t star = rx_buf_.find('*');
+        if (star == std::string::npos) break;
+
+        const std::string pkt = rx_buf_.substr(0, star);
+        rx_buf_.erase(0, star + 1);
+
+        double yaw_deg = 0.0;
+        double pitch_deg = 0.0;
+        if (try_parse_packet(pkt, yaw_deg, pitch_deg)) {
+            feedback_.valid = true;
+            feedback_.yaw_deg = yaw_deg;
+            feedback_.pitch_deg = pitch_deg;
+            feedback_.rx_packets += 1;
+            feedback_.last_rx_time = std::chrono::steady_clock::now();
+        }
+    }
+}
+
+void TtlSerial::rx_loop() {
+#ifdef __linux__
+    char buf[256];
+    while (running_.load()) {
+        const int fd = fd_.load();
+        if (fd < 0) break;
+
+        struct pollfd pfd {fd, POLLIN, 0};
+        const int rc = ::poll(&pfd, 1, 20);
+        if (rc < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (rc == 0) continue;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        if (pfd.revents & POLLIN) {
+            const ssize_t n = ::read(fd, buf, sizeof(buf));
+            if (n > 0) {
+                process_rx_bytes(buf, static_cast<size_t>(n));
+            } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                break;
+            }
+        }
+    }
+#endif
+}
+
+}  // namespace tav_pose
+
