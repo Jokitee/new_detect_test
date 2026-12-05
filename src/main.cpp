@@ -123,9 +123,12 @@ struct Args {
     bool serial_explicit = false;
     bool serial_newline = false;
     bool serial_zero_on_lost = false;
-    double cam_offset_x_mm = 124.0;   // Camera is 124mm forward of IMU along optical axis (+X)
-    double cam_offset_y_mm = 0.0;     // Coplanar in XOZ plane (0mm left/right)
-    double cam_offset_z_mm = 84.0;    // Camera is 84mm above IMU (+Z outward from Earth)
+    double cam_offset_x_mm = 124.0;     // Camera is 124mm forward of IMU along optical axis (+X)
+    double cam_offset_y_mm = 0.0;       // Coplanar in XOZ plane (0mm left/right)
+    double cam_offset_z_mm = 84.0;      // Camera is 84mm above IMU (+Z up)
+    double muzzle_offset_x_mm = 200.0;  // Muzzle is 200mm forward of IMU along barrel (+X)
+    double muzzle_offset_y_mm = 0.0;    // Coplanar in XOZ plane (0mm left/right)
+    double muzzle_offset_z_mm = 30.0;   // Muzzle is 30mm above IMU (+Z up)
 };
 
 void print_usage() {
@@ -180,6 +183,9 @@ void print_usage() {
         << "  --cam-imu-x <mm>     Camera X offset relative to IMU forward (+124.0 mm)\n"
         << "  --cam-imu-y <mm>     Camera Y offset relative to IMU left (0.0 mm)\n"
         << "  --cam-imu-z <mm>     Camera Z offset relative to IMU up (+84.0 mm)\n"
+        << "  --muzzle-imu-x <mm>  Muzzle X offset relative to IMU forward (+200.0 mm)\n"
+        << "  --muzzle-imu-y <mm>  Muzzle Y offset relative to IMU left (0.0 mm)\n"
+        << "  --muzzle-imu-z <mm>  Muzzle Z offset relative to IMU up (+30.0 mm)\n"
         << "  --show               Display cv::imshow window (already enabled by default in camera/video mode)\n"
         << "  --no-show            Disable cv::imshow window (headless recording)\n";
 }
@@ -247,6 +253,9 @@ Args parse_args(int argc, char** argv) {
         else if (k == "--cam-imu-x") a.cam_offset_x_mm = std::stod(next());
         else if (k == "--cam-imu-y") a.cam_offset_y_mm = std::stod(next());
         else if (k == "--cam-imu-z") a.cam_offset_z_mm = std::stod(next());
+        else if (k == "--muzzle-imu-x") a.muzzle_offset_x_mm = std::stod(next());
+        else if (k == "--muzzle-imu-y") a.muzzle_offset_y_mm = std::stod(next());
+        else if (k == "--muzzle-imu-z") a.muzzle_offset_z_mm = std::stod(next());
         else if (k == "--bgr") a.use_bgr = true;
         else if (k == "--show") a.force_show = true;
         else if (k == "--no-show") a.no_show = true;
@@ -549,11 +558,29 @@ AimDelta compute_gimbal_aim_delta(const cv::Vec3d& tvec_mm,
     }
 
     constexpr double kRad2Deg = 180.0 / 3.14159265358979323846;
-    const double target_yaw_delta = std::atan2(yw, xw) * kRad2Deg;                 // left(+), right(-)
-    const double target_world_pitch = -std::atan2(zw, std::hypot(xw, yw)) * kRad2Deg;  // down(+), up(-)
+    const double r_xy = std::hypot(xw, yw);
+    if (r_xy <= std::abs(args.muzzle_offset_y_mm) + 1.0) return out;
+
+    double dyaw_rad = std::atan2(yw, xw);
+    if (std::abs(args.muzzle_offset_y_mm) > 1e-6) {
+        dyaw_rad -= std::asin(std::clamp(args.muzzle_offset_y_mm / r_xy, -0.999999, 0.999999));
+    }
+    const double d_horiz = std::sqrt(
+        std::max(1.0, r_xy * r_xy - args.muzzle_offset_y_mm * args.muzzle_offset_y_mm));
+    if (d_horiz <= args.muzzle_offset_x_mm + 1.0) return out;
+
+    // Rigidly rotating bore around IMU pivot (0,0,0) with muzzle at (mx, mz) satisfies:
+    //   -d_horiz * sin(pitch_down) - zw * cos(pitch_down) + mz = 0
+    // => pitch_down = -atan2(zw, d_horiz) + asin(mz / hypot(d_horiz, zw))
+    const double r_dz = std::hypot(d_horiz, zw);
+    if (r_dz <= std::abs(args.muzzle_offset_z_mm) + 1.0) return out;
+    const double target_world_pitch_rad =
+        -std::atan2(zw, d_horiz) +
+        std::asin(std::clamp(args.muzzle_offset_z_mm / r_dz, -0.999999, 0.999999));
+
     out.valid = true;
-    out.dyaw_deg = target_yaw_delta;
-    out.dpitch_deg = target_world_pitch - cur_pitch_deg;
+    out.dyaw_deg = dyaw_rad * kRad2Deg;
+    out.dpitch_deg = target_world_pitch_rad * kRad2Deg - cur_pitch_deg;
     out.dist_mm = std::sqrt(xb * xb + yb * yb + zb * zb);
     return out;
 }
@@ -597,7 +624,9 @@ void open_ttl_serial(const Args& args, tav_pose::TtlSerial& serial) {
                 std::cout << "[Init] TTL Serial: " << serial.device_path()
                           << " (" << serial.baud() << " baud, cam->IMU=("
                           << args.cam_offset_x_mm << "," << args.cam_offset_y_mm
-                          << "," << args.cam_offset_z_mm << ")mm)" << std::endl;
+                          << "," << args.cam_offset_z_mm << ")mm, muzzle->IMU=("
+                          << args.muzzle_offset_x_mm << "," << args.muzzle_offset_y_mm
+                          << "," << args.muzzle_offset_z_mm << ")mm)" << std::endl;
             } else {
                 std::cout << "[Init] TTL Serial: not found on auto-probe (vision-only)" << std::endl;
             }
@@ -609,7 +638,9 @@ void open_ttl_serial(const Args& args, tav_pose::TtlSerial& serial) {
         std::cout << "[Init] TTL Serial: " << serial.device_path()
                   << " (" << serial.baud() << " baud, cam->IMU=("
                   << args.cam_offset_x_mm << "," << args.cam_offset_y_mm
-                  << "," << args.cam_offset_z_mm << ")mm)" << std::endl;
+                  << "," << args.cam_offset_z_mm << ")mm, muzzle->IMU=("
+                  << args.muzzle_offset_x_mm << "," << args.muzzle_offset_y_mm
+                  << "," << args.muzzle_offset_z_mm << ")mm)" << std::endl;
     } else {
         std::cerr << "[Warn] TTL Serial open failed (" << args.serial_dev << "): "
                   << err << " (continuing without serial)" << std::endl;

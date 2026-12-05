@@ -19,6 +19,10 @@ Planner::Planner(const std::string & config_path)
   decision_speed_ = tools::read<double>(yaml, "decision_speed");
   high_speed_delay_time_ = tools::read<double>(yaml, "high_speed_delay_time");
   low_speed_delay_time_ = tools::read<double>(yaml, "low_speed_delay_time");
+  if (yaml["t_muzzle2gimbal"] && yaml["t_muzzle2gimbal"].size() == 3) {
+    auto m = yaml["t_muzzle2gimbal"].as<std::vector<double>>();
+    t_muzzle2gimbal_ << m[0], m[1], m[2];
+  }
 
   setup_yaw_solver(config_path);
   setup_pitch_solver(config_path);
@@ -41,7 +45,10 @@ Plan Planner::plan(Target target, double bullet_speed)
       xyz = xyza.head<3>();
     }
   }
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+  double unused_yaw = 0.0;
+  auto bullet_traj = tools::Trajectory::solve_with_muzzle(
+    bullet_speed, xyz.x(), xyz.y(), xyz.z(),
+    t_muzzle2gimbal_[0], t_muzzle2gimbal_[1], t_muzzle2gimbal_[2], unused_yaw);
   target.predict(bullet_traj.fly_time);
 
   // 2. Get trajectory
@@ -169,8 +176,10 @@ Eigen::Matrix<double, 2, 1> Planner::aim(const Target & target, double bullet_sp
   }
   debug_xyza = Eigen::Vector4d(xyz.x(), xyz.y(), xyz.z(), yaw);
 
-  auto azim = std::atan2(xyz.y(), xyz.x());
-  auto bullet_traj = tools::Trajectory(bullet_speed, min_dist, xyz.z());
+  double azim = 0.0;
+  auto bullet_traj = tools::Trajectory::solve_with_muzzle(
+    bullet_speed, xyz.x(), xyz.y(), xyz.z(),
+    t_muzzle2gimbal_[0], t_muzzle2gimbal_[1], t_muzzle2gimbal_[2], azim);
   if (bullet_traj.unsolvable) throw std::runtime_error("Unsolvable bullet trajectory!");
 
   return {tools::limit_rad(azim + yaw_offset_), -bullet_traj.pitch - pitch_offset_};

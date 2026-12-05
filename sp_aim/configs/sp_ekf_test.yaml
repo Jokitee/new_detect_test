@@ -61,5 +61,7 @@ distort_coeffs: [-0.0369, -0.2629, 0.00549, -0.00169, 1.609]
 R_camera2gimbal: [0.0, 0.0, 1.0,
                  -1.0, 0.0, 0.0,
                   0.0, -1.0, 0.0]
-t_camera2gimbal: [0.0, 0.0, 0.0]
+t_camera2gimbal: [0.124, 0.0, 0.084]   # 相机光心相对IMU/云台中心 (m; FLU: +X前 +Y左 +Z上)
+t_muzzle2gimbal: [0.200, 0.0, 0.030]   # 枪口相对IMU/云台中心 (m; X=+200mm前, Z=+30mm上)
+bullet_speed: 25.0                     # 默认弹速 (m/s)
 

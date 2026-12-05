@@ -27,6 +27,10 @@ Aimer::Aimer(const std::string & config_path)
     right_yaw_offset_ = yaml["right_yaw_offset"].as<double>() / 57.3;  // degree to rad
     tools::logger()->info("[Aimer] successfully loading shootmode");
   }
+  if (yaml["t_muzzle2gimbal"].IsDefined() && yaml["t_muzzle2gimbal"].size() == 3) {
+    auto m = yaml["t_muzzle2gimbal"].as<std::vector<double>>();
+    t_muzzle2gimbal_ << m[0], m[1], m[2];
+  }
 }
 
 io::Command Aimer::aim(
@@ -66,11 +70,14 @@ io::Command Aimer::aim(
   }
 
   Eigen::Vector3d xyz0 = aim_point0.xyza.head(3);
-  auto d0 = std::sqrt(xyz0[0] * xyz0[0] + xyz0[1] * xyz0[1]);
-  tools::Trajectory trajectory0(bullet_speed, d0, xyz0[2]);
+  double aim_yaw0 = 0.0;
+  tools::Trajectory trajectory0 = tools::Trajectory::solve_with_muzzle(
+    bullet_speed, xyz0[0], xyz0[1], xyz0[2],
+    t_muzzle2gimbal_[0], t_muzzle2gimbal_[1], t_muzzle2gimbal_[2], aim_yaw0);
   if (trajectory0.unsolvable) {
     tools::logger()->debug(
-      "[Aimer] Unsolvable trajectory0: {:.2f} {:.2f} {:.2f}", bullet_speed, d0, xyz0[2]);
+      "[Aimer] Unsolvable trajectory0: {:.2f} {:.2f} {:.2f} {:.2f}",
+      bullet_speed, xyz0[0], xyz0[1], xyz0[2]);
     debug_aim_point.valid = false;
     return {false, false, 0, 0};
   }
@@ -79,6 +86,7 @@ io::Command Aimer::aim(
   bool converged = false;
   double prev_fly_time = trajectory0.fly_time;
   tools::Trajectory current_traj = trajectory0;
+  double aim_yaw = aim_yaw0;
   std::vector<Target> iteration_target(10, target);  // 创建10个目标副本用于迭代预测
 
   for (int iter = 0; iter < 10; ++iter) {
@@ -93,16 +101,17 @@ io::Command Aimer::aim(
       return {false, false, 0, 0};
     }
 
-    // 计算新弹道
+    // 计算新弹道（含枪口偏置）
     Eigen::Vector3d xyz = aim_point.xyza.head(3);
-    double d = std::sqrt(xyz.x() * xyz.x() + xyz.y() * xyz.y());
-    current_traj = tools::Trajectory(bullet_speed, d, xyz.z());
+    current_traj = tools::Trajectory::solve_with_muzzle(
+      bullet_speed, xyz.x(), xyz.y(), xyz.z(),
+      t_muzzle2gimbal_[0], t_muzzle2gimbal_[1], t_muzzle2gimbal_[2], aim_yaw);
 
     // 检查弹道是否可解
     if (current_traj.unsolvable) {
       tools::logger()->debug(
-        "[Aimer] Unsolvable trajectory in iter {}: speed={:.2f}, d={:.2f}, z={:.2f}", iter + 1,
-        bullet_speed, d, xyz.z());
+        "[Aimer] Unsolvable trajectory in iter {}: speed={:.2f}, xyz=({:.2f},{:.2f},{:.2f})",
+        iter + 1, bullet_speed, xyz.x(), xyz.y(), xyz.z());
       debug_aim_point.valid = false;
       return {false, false, 0, 0};
     }
@@ -116,8 +125,7 @@ io::Command Aimer::aim(
   }
 
   // 计算最终角度
-  Eigen::Vector3d final_xyz = debug_aim_point.xyza.head(3);
-  double yaw = std::atan2(final_xyz.y(), final_xyz.x()) + yaw_offset_;
+  double yaw = tools::limit_rad(aim_yaw + yaw_offset_);
   double pitch = -(current_traj.pitch + pitch_offset_);  //世界坐标系下pitch向上为负
   return {true, false, yaw, pitch};
 }

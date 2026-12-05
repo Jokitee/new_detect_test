@@ -44,6 +44,7 @@ private:
   double pitch_offset_;
   double fire_thresh_;
   double low_speed_delay_time_, high_speed_delay_time_, decision_speed_;
+  Eigen::Vector3d t_muzzle2gimbal_ = Eigen::Vector3d::Zero();
 
   TinySolver * yaw_solver_;
   TinySolver * pitch_solver_;

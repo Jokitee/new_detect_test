@@ -1,10 +1,14 @@
 #include <fmt/core.h>
 #include <opencv2/opencv.hpp>
+#include <yaml-cpp/yaml.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <csignal>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -18,6 +22,7 @@
 #include "tasks/auto_aim/planner/planner.hpp"
 #include "tasks/auto_aim/shooter.hpp"
 #include "tav_pose/mv_camera.hpp"
+#include "tav_pose/ttl_serial.hpp"
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
 #include "tools/plotter.hpp"
@@ -44,8 +49,49 @@ const std::string kKeys =
     "{no-color-filter  | false                     | Disable red/blue filtering (for printed B/W targets) }"
     "{optimize-yaw     | false                     | Compare discrete Solver::optimize_yaw vs direct Pure-M1 yaw }"
     "{planner          | false                     | Run migrated TinyMPC Planner alongside Aimer }"
+    "{bullet-speed     | -1.0                      | Override bullet speed m/s (<=0 uses YAML or 25.0) }"
+    "{serial           | auto                      | TTL serial device (auto|off|/dev/ttyUSB0|...) }"
+    "{baud             | 115200                    | TTL serial baud rate }"
+    "{serial-nl        | false                     | Append newline after '#' in TX packet }"
+    "{serial-zero-lost | false                     | Send r 0.00 0.00 # when no target is tracked }"
     "{track            | false                     | Enable temporal Pure-M1 keyframe tracking }"
     "{no-show          | false                     | Disable cv::imshow window }";
+
+std::string to_lower_copy(std::string s) {
+    for (char& c : s) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+void open_sp_ttl_serial(tav_pose::TtlSerial& serial,
+                        const std::string& serial_dev,
+                        int baud,
+                        bool use_camera) {
+    const std::string low = to_lower_copy(serial_dev);
+    if (low == "off" || low == "none" || low == "false" || low == "0") {
+        return;
+    }
+    if (low == "auto") {
+        if (use_camera) {
+            if (serial.open_auto(baud)) {
+                tools::logger()->info("[Init] TTL Serial: {} ({} baud)",
+                                      serial.device_path(), serial.baud());
+            } else {
+                tools::logger()->info("[Init] TTL Serial: not found on auto-probe (vision-only)");
+            }
+        }
+        return;
+    }
+    std::string err;
+    if (serial.open(serial_dev, baud, &err)) {
+        tools::logger()->info("[Init] TTL Serial: {} ({} baud)",
+                              serial.device_path(), serial.baud());
+    } else {
+        tools::logger()->warn("[Init] TTL Serial open failed ({}): {} (continuing vision-only)",
+                              serial_dev, err);
+    }
+}
 
 tav_pose::CameraIntrinsics scale_camera_intrinsics(const tav_pose::CameraIntrinsics& base,
                                                    const tav_pose::MvResolutionInfo& mv_res,
@@ -109,8 +155,24 @@ int main(int argc, char* argv[]) {
     const bool use_enemy_color = !cli.get<bool>("no-color-filter");
     const bool optimize_yaw = cli.get<bool>("optimize-yaw");
     const bool use_planner = cli.get<bool>("planner");
+    const double bullet_speed_cli = cli.get<double>("bullet-speed");
+    const std::string serial_dev = cli.get<std::string>("serial");
+    const int serial_baud = cli.get<int>("baud");
+    const bool serial_nl = cli.get<bool>("serial-nl");
+    const bool serial_zero_lost = cli.get<bool>("serial-zero-lost");
     const bool m1_track = cli.get<bool>("track");
     const bool no_show = cli.get<bool>("no-show");
+
+    double bullet_speed = 25.0;
+    {
+        const YAML::Node cfg_yaml = YAML::LoadFile(config_path);
+        if (cfg_yaml["bullet_speed"] && !cfg_yaml["bullet_speed"].IsNull()) {
+            bullet_speed = cfg_yaml["bullet_speed"].as<double>();
+        }
+        if (bullet_speed_cli > 0.0) {
+            bullet_speed = bullet_speed_cli;
+        }
+    }
 
     std::unique_ptr<tav_pose::MvCamera> mv_cam;
     cv::VideoCapture video_cap;
@@ -162,6 +224,9 @@ int main(int argc, char* argv[]) {
         planner = std::make_unique<auto_aim::Planner>(config_path);
     }
 
+    tav_pose::TtlSerial serial;
+    open_sp_ttl_serial(serial, serial_dev, serial_baud, use_camera);
+
     cv::VideoWriter writer;
     const auto t0 = std::chrono::steady_clock::now();
     cv::Mat frame, proc_frame;
@@ -210,6 +275,13 @@ int main(int argc, char* argv[]) {
         }
 
         const auto loop_t0 = std::chrono::steady_clock::now();
+        constexpr double kDeg2Rad = CV_PI / 180.0;
+        constexpr double kRad2Deg = 180.0 / CV_PI;
+        const tav_pose::GimbalFeedback fb = serial.latest_feedback();
+        if (!has_imu && fb.valid && std::isfinite(fb.yaw_deg) && std::isfinite(fb.pitch_deg)) {
+            q = Eigen::Quaterniond(tools::rotation_matrix(
+                Eigen::Vector3d(fb.yaw_deg * kDeg2Rad, fb.pitch_deg * kDeg2Rad, 0.0))).normalized();
+        }
         solver.set_R_gimbal2world(q);
 
         sp_new::BridgeDetectionStats st;
@@ -217,7 +289,7 @@ int main(int argc, char* argv[]) {
         const cv::Mat& vis_base = detector.undistorted_last().empty() ? proc_frame : detector.undistorted_last();
         auto targets = tracker.track(armors, timestamp, vis_base.size(), use_enemy_color, active_K_ptr);
 
-        auto cmd = aimer.aim(targets, timestamp, 25.0, use_camera);
+        auto cmd = aimer.aim(targets, timestamp, bullet_speed, use_camera);
         const Eigen::Vector3d gimbal_pos = tools::eulers(solver.R_gimbal2world(), 2, 1, 0);
         cmd.shoot = shooter.shoot(cmd, aimer, targets, gimbal_pos);
 
@@ -226,8 +298,33 @@ int main(int argc, char* argv[]) {
         if (planner) {
             std::optional<auto_aim::Target> opt_t =
                 targets.empty() ? std::nullopt : std::optional<auto_aim::Target>(targets.front());
-            plan_out = planner->plan(opt_t, 25.0);
+            plan_out = planner->plan(opt_t, bullet_speed);
             plan_ptr = &plan_out;
+        }
+
+        bool tx_valid = false;
+        double tx_dyaw_deg = 0.0;
+        double tx_dpitch_deg = 0.0;
+        const bool active_ctrl = (plan_ptr && plan_ptr->control) || cmd.control;
+        if (active_ctrl) {
+            const double target_yaw_rad =
+                (plan_ptr && plan_ptr->control) ? static_cast<double>(plan_ptr->yaw) : cmd.yaw;
+            const double target_pitch_rad =
+                (plan_ptr && plan_ptr->control) ? static_cast<double>(plan_ptr->pitch) : cmd.pitch;
+            const double ref_yaw_rad = fb.valid ? (fb.yaw_deg * kDeg2Rad) : gimbal_pos[0];
+            const double ref_pitch_rad = fb.valid ? (fb.pitch_deg * kDeg2Rad) : gimbal_pos[1];
+            tx_dyaw_deg = tools::limit_rad(target_yaw_rad - ref_yaw_rad) * kRad2Deg;
+            tx_dpitch_deg = (target_pitch_rad - ref_pitch_rad) * kRad2Deg;
+            if (std::isfinite(tx_dyaw_deg) && std::isfinite(tx_dpitch_deg)) {
+                tx_valid = true;
+            }
+        }
+        if (serial.is_open()) {
+            if (tx_valid) {
+                serial.send_aim_delta(tx_dyaw_deg, tx_dpitch_deg, serial_nl);
+            } else if (serial_zero_lost) {
+                serial.send_aim_delta(0.0, 0.0, serial_nl);
+            }
         }
 
         const double loop_ms = std::chrono::duration<double, std::milli>(
@@ -235,10 +332,12 @@ int main(int argc, char* argv[]) {
 
         if (frame_idx % 30 == 0 || (!use_camera && !targets.empty() && frame_idx % 5 == 0)) {
             tools::logger()->info(
-                "[f={}] trk={} det={:.1f}ms m1={:.1f}ms loop={:.1f}ms raw={} acc={} rej={} nis={:.2f}",
+                "[f={}] trk={} det={:.1f}ms m1={:.1f}ms loop={:.1f}ms raw={} acc={} rej={} nis={:.2f} | TTL TX={}({:+.2f},{:+.2f}) RX={}({:.2f},{:.2f})",
                 frame_idx, tracker.state(), st.det_ms, st.m1_ms, loop_ms,
                 st.raw_yolo_count, st.m1_accepted_count, st.m1_rejected_count,
-                targets.empty() ? 0.0 : targets.front().ekf().data.at("nis"));
+                targets.empty() ? 0.0 : targets.front().ekf().data.at("nis"),
+                tx_valid ? "ON" : "NO", tx_dyaw_deg, tx_dpitch_deg,
+                fb.valid ? "ON" : "NO", fb.yaw_deg, fb.pitch_deg);
         }
 
         if (!no_show || !out_path.empty()) {
@@ -246,6 +345,29 @@ int main(int argc, char* argv[]) {
             sp_new::draw_and_plot_ekf(canvas, frame_idx, loop_ms, st, armors, targets,
                                       cmd, plan_ptr, q, detector, solver, tracker, aimer,
                                       active_K_ptr, &plotter);
+            if (tx_valid || fb.valid || serial.is_open()) {
+                char ttl_hud[192];
+                if (tx_valid && fb.valid) {
+                    std::snprintf(ttl_hud, sizeof(ttl_hud),
+                                  "TTL %s: TX [r %+.2f %+.2f #] | RX (%.2f, %.2f)*",
+                                  serial.is_open() ? "ON" : "SIM",
+                                  tx_dyaw_deg, tx_dpitch_deg, fb.yaw_deg, fb.pitch_deg);
+                } else if (tx_valid) {
+                    std::snprintf(ttl_hud, sizeof(ttl_hud),
+                                  "TTL %s: TX [r %+.2f %+.2f #] | RX (none)",
+                                  serial.is_open() ? "ON" : "SIM",
+                                  tx_dyaw_deg, tx_dpitch_deg);
+                } else if (fb.valid) {
+                    std::snprintf(ttl_hud, sizeof(ttl_hud),
+                                  "TTL %s: TX (no target) | RX (%.2f, %.2f)*",
+                                  serial.is_open() ? "ON" : "SIM", fb.yaw_deg, fb.pitch_deg);
+                } else {
+                    std::snprintf(ttl_hud, sizeof(ttl_hud), "TTL ON: waiting target / RX *");
+                }
+                const int ttl_y = (plan_ptr && plan_ptr->control) ? 88 : (targets.empty() ? 44 : 66);
+                cv::putText(canvas, ttl_hud, cv::Point(8, ttl_y), cv::FONT_HERSHEY_SIMPLEX,
+                            0.50, cv::Scalar(0, 220, 255), 1, cv::LINE_AA);
+            }
             if (!out_path.empty()) {
                 if (!writer.isOpened()) {
                     writer.open(out_path, cv::VideoWriter::fourcc('M', 'J', 'P', 'G'), stream_fps, canvas.size());
@@ -263,6 +385,7 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    serial.close();
     if (mv_cam) mv_cam->close();
     if (writer.isOpened()) writer.release();
     return 0;
