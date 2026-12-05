@@ -54,7 +54,7 @@ const std::string kKeys =
     "{baud             | 115200                    | TTL serial baud rate }"
     "{serial-nl        | false                     | Append newline after '#' in TX packet }"
     "{serial-zero-lost | false                     | Send r 0.00 0.00 # when no target is tracked }"
-    "{serial-period-ms | -1                        | TTL 100Hz PID TX period ms (<=0 uses YAML or 10) }"
+    "{serial-period-ms | -1                        | TTL 50Hz PID TX period ms (<=0 uses YAML or 20) }"
     "{track            | false                     | Enable temporal Pure-M1 keyframe tracking }"
     "{no-show          | false                     | Disable cv::imshow window }";
 
@@ -181,18 +181,18 @@ int main(int argc, char* argv[]) {
         if (bullet_speed_cli > 0.0) {
             bullet_speed = bullet_speed_cli;
         }
-        pid_cfg.period_ms = (serial_period_cli > 0) ? serial_period_cli : read_i("serial_period_ms", 10);
+        pid_cfg.period_ms = (serial_period_cli > 0) ? serial_period_cli : read_i("serial_period_ms", 20);
         pid_cfg.target_timeout_ms = read_i("serial_target_timeout_ms", 250);
-        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 1.0);
-        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.2);
-        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.02);
-        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 1.0);
-        pid_cfg.pitch.ki = read_d("pid_pitch_ki", 0.2);
-        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.02);
-        const double izone = read_d("pid_i_zone_deg", 5.0);
+        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 0.85);
+        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.80);
+        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.035);
+        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 0.90);
+        pid_cfg.pitch.ki = read_d("pid_pitch_ki", 0.80);
+        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.030);
+        const double izone = read_d("pid_i_zone_deg", 4.0);
         const double imax = read_d("pid_i_max_deg", 3.0);
-        const double db = read_d("pid_deadband_deg", 0.0);
-        const double mout = read_d("pid_max_out_deg", 45.0);
+        const double db = read_d("pid_deadband_deg", 0.05);
+        const double mout = read_d("pid_max_out_deg", 35.0);
         pid_cfg.yaw.i_zone_deg = pid_cfg.pitch.i_zone_deg = izone;
         pid_cfg.yaw.i_max_deg = pid_cfg.pitch.i_max_deg = imax;
         pid_cfg.yaw.deadband_deg = pid_cfg.pitch.deadband_deg = db;

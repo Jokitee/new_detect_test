@@ -276,7 +276,7 @@ double PidAxisState::step(double err_deg,
                           double dt_s,
                           const PidAxisGains& gains) {
     if (!std::isfinite(err_deg)) return 0.0;
-    if (!std::isfinite(dt_s) || dt_s <= 1e-4 || dt_s > 0.5) dt_s = 0.01;
+    if (!std::isfinite(dt_s) || dt_s <= 1e-4 || dt_s > 0.5) dt_s = 0.02;
 
     const double eff_err = (std::abs(err_deg) < gains.deadband_deg) ? 0.0 : err_deg;
     const double p_term = gains.kp * eff_err;

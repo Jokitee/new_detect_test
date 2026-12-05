@@ -18,23 +18,23 @@ struct GimbalFeedback {
 };
 
 struct PidAxisGains {
-    double kp = 1.0;
-    double ki = 0.2;
-    double kd = 0.02;
-    double i_zone_deg = 5.0;
+    double kp = 0.85;
+    double ki = 0.80;
+    double kd = 0.035;
+    double i_zone_deg = 4.0;
     double i_max_deg = 3.0;
-    double deadband_deg = 0.0;
-    double max_out_deg = 45.0;
-    double d_lpf_alpha = 0.35;
+    double deadband_deg = 0.05;
+    double max_out_deg = 35.0;
+    double d_lpf_alpha = 0.45;
 };
 
 struct SerialPidConfig {
-    int period_ms = 10;           // 10ms = 100 Hz TX loop matching 10ms RX feedback
+    int period_ms = 20;           // 20ms = 50 Hz TX loop matching 50 Hz RX feedback
     int target_timeout_ms = 250;  // Stop/zero TX if vision target hasn't updated within timeout
     bool append_newline = false;
     bool zero_on_lost = false;
-    PidAxisGains yaw{};
-    PidAxisGains pitch{};
+    PidAxisGains yaw{0.85, 0.80, 0.035, 4.0, 3.0, 0.05, 35.0, 0.45};
+    PidAxisGains pitch{0.90, 0.80, 0.030, 4.0, 3.0, 0.05, 35.0, 0.45};
 };
 
 struct SerialAimTarget {
