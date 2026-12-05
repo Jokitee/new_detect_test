@@ -54,6 +54,7 @@ const std::string kKeys =
     "{baud             | 115200                    | TTL serial baud rate }"
     "{serial-nl        | false                     | Append newline after '#' in TX packet }"
     "{serial-zero-lost | false                     | Send r 0.00 0.00 # when no target is tracked }"
+    "{serial-period-ms | -1                        | TTL 100Hz PID TX period ms (<=0 uses YAML or 10) }"
     "{track            | false                     | Enable temporal Pure-M1 keyframe tracking }"
     "{no-show          | false                     | Disable cv::imshow window }";
 
@@ -160,18 +161,42 @@ int main(int argc, char* argv[]) {
     const int serial_baud = cli.get<int>("baud");
     const bool serial_nl = cli.get<bool>("serial-nl");
     const bool serial_zero_lost = cli.get<bool>("serial-zero-lost");
+    const int serial_period_cli = cli.get<int>("serial-period-ms");
     const bool m1_track = cli.get<bool>("track");
     const bool no_show = cli.get<bool>("no-show");
 
     double bullet_speed = 25.0;
+    tav_pose::SerialPidConfig pid_cfg;
+    pid_cfg.append_newline = serial_nl;
+    pid_cfg.zero_on_lost = serial_zero_lost;
     {
         const YAML::Node cfg_yaml = YAML::LoadFile(config_path);
-        if (cfg_yaml["bullet_speed"] && !cfg_yaml["bullet_speed"].IsNull()) {
-            bullet_speed = cfg_yaml["bullet_speed"].as<double>();
-        }
+        auto read_d = [&](const char* key, double def_v) -> double {
+            return (cfg_yaml[key] && !cfg_yaml[key].IsNull()) ? cfg_yaml[key].as<double>() : def_v;
+        };
+        auto read_i = [&](const char* key, int def_v) -> int {
+            return (cfg_yaml[key] && !cfg_yaml[key].IsNull()) ? cfg_yaml[key].as<int>() : def_v;
+        };
+        bullet_speed = read_d("bullet_speed", 25.0);
         if (bullet_speed_cli > 0.0) {
             bullet_speed = bullet_speed_cli;
         }
+        pid_cfg.period_ms = (serial_period_cli > 0) ? serial_period_cli : read_i("serial_period_ms", 10);
+        pid_cfg.target_timeout_ms = read_i("serial_target_timeout_ms", 250);
+        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 1.0);
+        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.2);
+        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.02);
+        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 1.0);
+        pid_cfg.pitch.ki = read_d("pid_pitch_ki", 0.2);
+        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.02);
+        const double izone = read_d("pid_i_zone_deg", 5.0);
+        const double imax = read_d("pid_i_max_deg", 3.0);
+        const double db = read_d("pid_deadband_deg", 0.0);
+        const double mout = read_d("pid_max_out_deg", 45.0);
+        pid_cfg.yaw.i_zone_deg = pid_cfg.pitch.i_zone_deg = izone;
+        pid_cfg.yaw.i_max_deg = pid_cfg.pitch.i_max_deg = imax;
+        pid_cfg.yaw.deadband_deg = pid_cfg.pitch.deadband_deg = db;
+        pid_cfg.yaw.max_out_deg = pid_cfg.pitch.max_out_deg = mout;
     }
 
     std::unique_ptr<tav_pose::MvCamera> mv_cam;
@@ -226,6 +251,14 @@ int main(int argc, char* argv[]) {
 
     tav_pose::TtlSerial serial;
     open_sp_ttl_serial(serial, serial_dev, serial_baud, use_camera);
+    if (serial.is_open()) {
+        serial.start_pid_tx_loop(pid_cfg);
+        tools::logger()->info(
+            "[Init] TTL PID TX loop: period={}ms ({:.0f}Hz) yaw=({},{},{}) pitch=({},{},{})",
+            pid_cfg.period_ms, 1000.0 / pid_cfg.period_ms,
+            pid_cfg.yaw.kp, pid_cfg.yaw.ki, pid_cfg.yaw.kd,
+            pid_cfg.pitch.kp, pid_cfg.pitch.ki, pid_cfg.pitch.kd);
+    }
 
     cv::VideoWriter writer;
     const auto t0 = std::chrono::steady_clock::now();
@@ -306,6 +339,7 @@ int main(int argc, char* argv[]) {
         double tx_dyaw_deg = 0.0;
         double tx_dpitch_deg = 0.0;
         const bool active_ctrl = (plan_ptr && plan_ptr->control) || cmd.control;
+        tav_pose::SerialAimTarget aim_tgt;
         if (active_ctrl) {
             const double target_yaw_rad =
                 (plan_ptr && plan_ptr->control) ? static_cast<double>(plan_ptr->yaw) : cmd.yaw;
@@ -317,27 +351,34 @@ int main(int argc, char* argv[]) {
             tx_dpitch_deg = (target_pitch_rad - ref_pitch_rad) * kRad2Deg;
             if (std::isfinite(tx_dyaw_deg) && std::isfinite(tx_dpitch_deg)) {
                 tx_valid = true;
+                aim_tgt.valid = true;
+                aim_tgt.has_world_setpoint = (!has_imu);
+                aim_tgt.world_yaw_deg = tools::limit_rad(target_yaw_rad) * kRad2Deg;
+                aim_tgt.world_pitch_deg = target_pitch_rad * kRad2Deg;
+                aim_tgt.fallback_dyaw_deg = tx_dyaw_deg;
+                aim_tgt.fallback_dpitch_deg = tx_dpitch_deg;
+                aim_tgt.update_time = std::chrono::steady_clock::now();
             }
         }
         if (serial.is_open()) {
-            if (tx_valid) {
-                serial.send_aim_delta(tx_dyaw_deg, tx_dpitch_deg, serial_nl);
-            } else if (serial_zero_lost) {
-                serial.send_aim_delta(0.0, 0.0, serial_nl);
-            }
+            serial.update_aim_target(aim_tgt);
         }
+        const tav_pose::SerialTxStatus txs = serial.latest_tx_status();
 
         const double loop_ms = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - loop_t0).count();
 
         if (frame_idx % 30 == 0 || (!use_camera && !targets.empty() && frame_idx % 5 == 0)) {
+            const double log_dy = (serial.is_open() && txs.tx_active) ? txs.cmd_dyaw_deg : tx_dyaw_deg;
+            const double log_dp = (serial.is_open() && txs.tx_active) ? txs.cmd_dpitch_deg : tx_dpitch_deg;
             tools::logger()->info(
-                "[f={}] trk={} det={:.1f}ms m1={:.1f}ms loop={:.1f}ms raw={} acc={} rej={} nis={:.2f} | TTL TX={}({:+.2f},{:+.2f}) RX={}({:.2f},{:.2f})",
+                "[f={}] trk={} det={:.1f}ms m1={:.1f}ms loop={:.1f}ms raw={} acc={} rej={} nis={:.2f} | TTL {:.0f}Hz TX={}({:+.2f},{:+.2f}) RX={}({:.2f},{:.2f}) pkts={}/{}",
                 frame_idx, tracker.state(), st.det_ms, st.m1_ms, loop_ms,
                 st.raw_yolo_count, st.m1_accepted_count, st.m1_rejected_count,
                 targets.empty() ? 0.0 : targets.front().ekf().data.at("nis"),
-                tx_valid ? "ON" : "NO", tx_dyaw_deg, tx_dpitch_deg,
-                fb.valid ? "ON" : "NO", fb.yaw_deg, fb.pitch_deg);
+                txs.tx_hz, (txs.tx_active || tx_valid) ? "ON" : "NO", log_dy, log_dp,
+                fb.valid ? "ON" : "NO", fb.yaw_deg, fb.pitch_deg,
+                txs.tx_packets, fb.rx_packets);
         }
 
         if (!no_show || !out_path.empty()) {
@@ -345,24 +386,29 @@ int main(int argc, char* argv[]) {
             sp_new::draw_and_plot_ekf(canvas, frame_idx, loop_ms, st, armors, targets,
                                       cmd, plan_ptr, q, detector, solver, tracker, aimer,
                                       active_K_ptr, &plotter);
-            if (tx_valid || fb.valid || serial.is_open()) {
-                char ttl_hud[192];
-                if (tx_valid && fb.valid) {
+            if (tx_valid || txs.tx_active || fb.valid || serial.is_open()) {
+                char ttl_hud[224];
+                const double show_dy = (serial.is_open() && txs.tx_active) ? txs.cmd_dyaw_deg : tx_dyaw_deg;
+                const double show_dp = (serial.is_open() && txs.tx_active) ? txs.cmd_dpitch_deg : tx_dpitch_deg;
+                const bool show_tx = (serial.is_open() && txs.tx_active) || (!serial.is_open() && tx_valid);
+                if (show_tx && fb.valid) {
                     std::snprintf(ttl_hud, sizeof(ttl_hud),
-                                  "TTL %s: TX [r %+.2f %+.2f #] | RX (%.2f, %.2f)*",
-                                  serial.is_open() ? "ON" : "SIM",
-                                  tx_dyaw_deg, tx_dpitch_deg, fb.yaw_deg, fb.pitch_deg);
-                } else if (tx_valid) {
+                                  "TTL %s(%.0fHz): TX [r %+.2f %+.2f #] | RX (%.2f, %.2f)*",
+                                  serial.is_open() ? "PID" : "SIM", serial.is_open() ? txs.tx_hz : 0.0,
+                                  show_dy, show_dp, fb.yaw_deg, fb.pitch_deg);
+                } else if (show_tx) {
                     std::snprintf(ttl_hud, sizeof(ttl_hud),
-                                  "TTL %s: TX [r %+.2f %+.2f #] | RX (none)",
-                                  serial.is_open() ? "ON" : "SIM",
-                                  tx_dyaw_deg, tx_dpitch_deg);
+                                  "TTL %s(%.0fHz): TX [r %+.2f %+.2f #] | RX (none)",
+                                  serial.is_open() ? "PID" : "SIM", serial.is_open() ? txs.tx_hz : 0.0,
+                                  show_dy, show_dp);
                 } else if (fb.valid) {
                     std::snprintf(ttl_hud, sizeof(ttl_hud),
-                                  "TTL %s: TX (no target) | RX (%.2f, %.2f)*",
-                                  serial.is_open() ? "ON" : "SIM", fb.yaw_deg, fb.pitch_deg);
+                                  "TTL %s(%.0fHz): TX (no target) | RX (%.2f, %.2f)*",
+                                  serial.is_open() ? "PID" : "SIM", serial.is_open() ? txs.tx_hz : 0.0,
+                                  fb.yaw_deg, fb.pitch_deg);
                 } else {
-                    std::snprintf(ttl_hud, sizeof(ttl_hud), "TTL ON: waiting target / RX *");
+                    std::snprintf(ttl_hud, sizeof(ttl_hud), "TTL PID(%.0fHz): waiting target / RX *",
+                                  txs.tx_hz);
                 }
                 const int ttl_y = (plan_ptr && plan_ptr->control) ? 88 : (targets.empty() ? 44 : 66);
                 cv::putText(canvas, ttl_hud, cv::Point(8, ttl_y), cv::FONT_HERSHEY_SIMPLEX,

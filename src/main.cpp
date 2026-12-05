@@ -129,6 +129,21 @@ struct Args {
     double muzzle_offset_x_mm = 200.0;  // Muzzle is 200mm forward of IMU along barrel (+X)
     double muzzle_offset_y_mm = 0.0;    // Coplanar in XOZ plane (0mm left/right)
     double muzzle_offset_z_mm = 30.0;   // Muzzle is 30mm above IMU (+Z up)
+    int serial_period_ms = 10;          // 10ms = 100Hz TX loop matching 10ms RX feedback
+    int serial_timeout_ms = 250;        // Stop/zero TX if no valid target update within timeout
+    double pid_kp = 1.0;                // Default Kp for both axes
+    double pid_ki = 0.2;                // Default Ki for both axes
+    double pid_kd = 0.02;               // Default Kd (derivative-on-measurement) for both axes
+    double pid_yaw_kp = -1.0;           // <0 -> inherit pid_kp
+    double pid_yaw_ki = -1.0;
+    double pid_yaw_kd = -1.0;
+    double pid_pitch_kp = -1.0;
+    double pid_pitch_ki = -1.0;
+    double pid_pitch_kd = -1.0;
+    double pid_i_zone_deg = 5.0;
+    double pid_i_max_deg = 3.0;
+    double pid_deadband_deg = 0.0;
+    double pid_max_out_deg = 45.0;
 };
 
 void print_usage() {
@@ -186,6 +201,17 @@ void print_usage() {
         << "  --muzzle-imu-x <mm>  Muzzle X offset relative to IMU forward (+200.0 mm)\n"
         << "  --muzzle-imu-y <mm>  Muzzle Y offset relative to IMU left (0.0 mm)\n"
         << "  --muzzle-imu-z <mm>  Muzzle Z offset relative to IMU up (+30.0 mm)\n"
+        << "  --serial-period-ms <ms> TTL TX PID control period ms (default 10 = 100Hz)\n"
+        << "  --serial-timeout-ms <ms> Target hold timeout ms before zero/stop (default 250)\n"
+        << "  --pid-kp <v>         PID Kp for both axes (default 1.0)\n"
+        << "  --pid-ki <v>         PID Ki for both axes (default 0.2)\n"
+        << "  --pid-kd <v>         PID Kd on IMU measurement rate (default 0.02)\n"
+        << "  --pid-yaw-kp/ki/kd   Override yaw PID gains separately\n"
+        << "  --pid-pitch-kp/ki/kd Override pitch PID gains separately\n"
+        << "  --pid-izone <deg>    Integral separation zone deg (default 5.0)\n"
+        << "  --pid-imax <deg>     Max integral contribution deg (default 3.0)\n"
+        << "  --pid-deadband <deg> Error deadband deg (default 0.0)\n"
+        << "  --pid-max-out <deg>  Max TX delta clamp deg (default 45.0)\n"
         << "  --show               Display cv::imshow window (already enabled by default in camera/video mode)\n"
         << "  --no-show            Disable cv::imshow window (headless recording)\n";
 }
@@ -256,6 +282,21 @@ Args parse_args(int argc, char** argv) {
         else if (k == "--muzzle-imu-x") a.muzzle_offset_x_mm = std::stod(next());
         else if (k == "--muzzle-imu-y") a.muzzle_offset_y_mm = std::stod(next());
         else if (k == "--muzzle-imu-z") a.muzzle_offset_z_mm = std::stod(next());
+        else if (k == "--serial-period-ms") a.serial_period_ms = std::max(2, std::stoi(next()));
+        else if (k == "--serial-timeout-ms") a.serial_timeout_ms = std::max(20, std::stoi(next()));
+        else if (k == "--pid-kp") a.pid_kp = std::stod(next());
+        else if (k == "--pid-ki") a.pid_ki = std::stod(next());
+        else if (k == "--pid-kd") a.pid_kd = std::stod(next());
+        else if (k == "--pid-yaw-kp") a.pid_yaw_kp = std::stod(next());
+        else if (k == "--pid-yaw-ki") a.pid_yaw_ki = std::stod(next());
+        else if (k == "--pid-yaw-kd") a.pid_yaw_kd = std::stod(next());
+        else if (k == "--pid-pitch-kp") a.pid_pitch_kp = std::stod(next());
+        else if (k == "--pid-pitch-ki") a.pid_pitch_ki = std::stod(next());
+        else if (k == "--pid-pitch-kd") a.pid_pitch_kd = std::stod(next());
+        else if (k == "--pid-izone") a.pid_i_zone_deg = std::stod(next());
+        else if (k == "--pid-imax") a.pid_i_max_deg = std::stod(next());
+        else if (k == "--pid-deadband") a.pid_deadband_deg = std::stod(next());
+        else if (k == "--pid-max-out") a.pid_max_out_deg = std::stod(next());
         else if (k == "--bgr") a.use_bgr = true;
         else if (k == "--show") a.force_show = true;
         else if (k == "--no-show") a.no_show = true;
@@ -519,8 +560,11 @@ FrameMetrics process_frame(const cv::Mat& frame,
 
 struct AimDelta {
     bool valid = false;
-    double dyaw_deg = 0.0;    // Left positive, right negative
-    double dpitch_deg = 0.0;  // Down positive, up negative
+    bool has_world_setpoint = false;
+    double dyaw_deg = 0.0;         // Left positive, right negative
+    double dpitch_deg = 0.0;       // Down positive, up negative
+    double world_yaw_deg = 0.0;    // Absolute world yaw setpoint (when RX valid)
+    double world_pitch_deg = 0.0;  // Absolute world pitch setpoint
     double dist_mm = 0.0;
 };
 
@@ -580,7 +624,12 @@ AimDelta compute_gimbal_aim_delta(const cv::Vec3d& tvec_mm,
 
     out.valid = true;
     out.dyaw_deg = dyaw_rad * kRad2Deg;
-    out.dpitch_deg = target_world_pitch_rad * kRad2Deg - cur_pitch_deg;
+    out.world_pitch_deg = target_world_pitch_rad * kRad2Deg;
+    out.dpitch_deg = out.world_pitch_deg - cur_pitch_deg;
+    if (fb.valid && std::isfinite(fb.yaw_deg)) {
+        out.has_world_setpoint = true;
+        out.world_yaw_deg = tav_pose::PidAxisState::wrap_deg_180(fb.yaw_deg + out.dyaw_deg);
+    }
     out.dist_mm = std::sqrt(xb * xb + yb * yb + zb * zb);
     return out;
 }
@@ -647,6 +696,29 @@ void open_ttl_serial(const Args& args, tav_pose::TtlSerial& serial) {
     }
 }
 
+tav_pose::SerialPidConfig build_serial_pid_config(const Args& args) {
+    tav_pose::SerialPidConfig cfg;
+    cfg.period_ms = args.serial_period_ms;
+    cfg.target_timeout_ms = args.serial_timeout_ms;
+    cfg.append_newline = args.serial_newline;
+    cfg.zero_on_lost = args.serial_zero_on_lost;
+
+    auto fill_axis = [&](double akp, double aki, double akd) {
+        tav_pose::PidAxisGains g;
+        g.kp = (akp >= 0.0) ? akp : args.pid_kp;
+        g.ki = (aki >= 0.0) ? aki : args.pid_ki;
+        g.kd = (akd >= 0.0) ? akd : args.pid_kd;
+        g.i_zone_deg = args.pid_i_zone_deg;
+        g.i_max_deg = args.pid_i_max_deg;
+        g.deadband_deg = args.pid_deadband_deg;
+        g.max_out_deg = args.pid_max_out_deg;
+        return g;
+    };
+    cfg.yaw = fill_axis(args.pid_yaw_kp, args.pid_yaw_ki, args.pid_yaw_kd);
+    cfg.pitch = fill_axis(args.pid_pitch_kp, args.pid_pitch_ki, args.pid_pitch_kd);
+    return cfg;
+}
+
 void draw_hud(cv::Mat& vis,
               long long frame_idx,
               double fps,
@@ -654,6 +726,7 @@ void draw_hud(cv::Mat& vis,
               size_t valid_count,
               const AimDelta& aim,
               const tav_pose::GimbalFeedback& fb,
+              const tav_pose::SerialTxStatus& txs,
               bool serial_open) {
     char hud[224];
     std::snprintf(hud, sizeof(hud),
@@ -664,25 +737,31 @@ void draw_hud(cv::Mat& vis,
                 0.6, cv::Scalar(0, 255, 0), 2, cv::LINE_AA);
 
     if (aim.valid || fb.valid || serial_open) {
-        char ttl_buf[224];
-        if (aim.valid && fb.valid) {
+        char ttl_buf[256];
+        const double show_dy = (serial_open && txs.tx_active) ? txs.cmd_dyaw_deg : aim.dyaw_deg;
+        const double show_dp = (serial_open && txs.tx_active) ? txs.cmd_dpitch_deg : aim.dpitch_deg;
+        const bool show_tx = (serial_open && txs.tx_active) || (!serial_open && aim.valid);
+        if (show_tx && fb.valid) {
             std::snprintf(ttl_buf, sizeof(ttl_buf),
-                          "TTL %s: TX [r %+.2f %+.2f #] | RX (%.2f, %.2f)*",
-                          serial_open ? "ON" : "SIM", aim.dyaw_deg, aim.dpitch_deg,
-                          fb.yaw_deg, fb.pitch_deg);
-        } else if (aim.valid) {
+                          "TTL %s(%.0fHz): TX [r %+.2f %+.2f #] | RX (%.2f, %.2f)*",
+                          serial_open ? "PID" : "SIM", serial_open ? txs.tx_hz : 0.0,
+                          show_dy, show_dp, fb.yaw_deg, fb.pitch_deg);
+        } else if (show_tx) {
             std::snprintf(ttl_buf, sizeof(ttl_buf),
-                          "TTL %s: TX [r %+.2f %+.2f #] | RX (none)",
-                          serial_open ? "ON" : "SIM", aim.dyaw_deg, aim.dpitch_deg);
+                          "TTL %s(%.0fHz): TX [r %+.2f %+.2f #] | RX (none)",
+                          serial_open ? "PID" : "SIM", serial_open ? txs.tx_hz : 0.0,
+                          show_dy, show_dp);
         } else if (fb.valid) {
             std::snprintf(ttl_buf, sizeof(ttl_buf),
-                          "TTL %s: TX (no target) | RX (%.2f, %.2f)*",
-                          serial_open ? "ON" : "SIM", fb.yaw_deg, fb.pitch_deg);
+                          "TTL %s(%.0fHz): TX (no target) | RX (%.2f, %.2f)*",
+                          serial_open ? "PID" : "SIM", serial_open ? txs.tx_hz : 0.0,
+                          fb.yaw_deg, fb.pitch_deg);
         } else {
-            std::snprintf(ttl_buf, sizeof(ttl_buf), "TTL ON: waiting target / RX *");
+            std::snprintf(ttl_buf, sizeof(ttl_buf), "TTL PID(%.0fHz): waiting target / RX *",
+                          txs.tx_hz);
         }
         cv::putText(vis, ttl_buf, cv::Point(12, 52), cv::FONT_HERSHEY_SIMPLEX,
-                    0.52, cv::Scalar(0, 220, 255), 1, cv::LINE_AA);
+                    0.50, cv::Scalar(0, 220, 255), 1, cv::LINE_AA);
     }
 }
 
@@ -997,6 +1076,15 @@ int run_stream_mode(const Args& args,
 
     tav_pose::TtlSerial serial;
     open_ttl_serial(args, serial);
+    if (serial.is_open()) {
+        const auto pid_cfg = build_serial_pid_config(args);
+        serial.start_pid_tx_loop(pid_cfg);
+        std::cout << "[Init] TTL PID TX loop started: period=" << pid_cfg.period_ms
+                  << "ms (" << (1000.0 / pid_cfg.period_ms) << "Hz), yaw=("
+                  << pid_cfg.yaw.kp << "," << pid_cfg.yaw.ki << "," << pid_cfg.yaw.kd
+                  << ") pitch=(" << pid_cfg.pitch.kp << "," << pid_cfg.pitch.ki << ","
+                  << pid_cfg.pitch.kd << ")" << std::endl;
+    }
 
     cv::VideoWriter writer;
     TrackState track_state;
@@ -1095,12 +1183,17 @@ int run_stream_mode(const Args& args,
         const tav_pose::GimbalFeedback fb = serial.latest_feedback();
         const AimDelta primary = select_primary_aim(metrics, args, fb);
         if (serial.is_open()) {
-            if (primary.valid) {
-                serial.send_aim_delta(primary.dyaw_deg, primary.dpitch_deg, args.serial_newline);
-            } else if (args.serial_zero_on_lost) {
-                serial.send_aim_delta(0.0, 0.0, args.serial_newline);
-            }
+            tav_pose::SerialAimTarget tgt;
+            tgt.valid = primary.valid;
+            tgt.has_world_setpoint = primary.has_world_setpoint;
+            tgt.world_yaw_deg = primary.world_yaw_deg;
+            tgt.world_pitch_deg = primary.world_pitch_deg;
+            tgt.fallback_dyaw_deg = primary.dyaw_deg;
+            tgt.fallback_dpitch_deg = primary.dpitch_deg;
+            tgt.update_time = std::chrono::steady_clock::now();
+            serial.update_aim_target(tgt);
         }
+        const tav_pose::SerialTxStatus txs = serial.latest_tx_status();
 
         const auto now_tick = std::chrono::steady_clock::now();
         const double loop_s = std::chrono::duration<double>(now_tick - prev_tick).count();
@@ -1112,7 +1205,7 @@ int run_stream_mode(const Args& args,
         for (const auto& t : metrics.targets) {
             if (t.pose.valid) ++valid_count;
         }
-        draw_hud(vis, frame_idx + 1, ema_fps, metrics, valid_count, primary, fb, serial.is_open());
+        draw_hud(vis, frame_idx + 1, ema_fps, metrics, valid_count, primary, fb, txs, serial.is_open());
         if (frame_idx == 0) {
             std::cout << "[Trace] Frame 0 calling writer.write..." << std::endl;
         }
@@ -1123,11 +1216,15 @@ int run_stream_mode(const Args& args,
         ++frame_idx;
 
         if (frame_idx == 1 || frame_idx % 30 == 0) {
-            if (primary.valid) {
-                std::printf("[Frame %lld] fps=%.1f targets=%zu det=%.1fms m1=%.2fms (%s) | TTL [r %.2f %.2f #] rx=(%.2f,%.2f)*\n",
+            if (primary.valid || txs.tx_active) {
+                const double log_dy = (serial.is_open() && txs.tx_active) ? txs.cmd_dyaw_deg : primary.dyaw_deg;
+                const double log_dp = (serial.is_open() && txs.tx_active) ? txs.cmd_dpitch_deg : primary.dpitch_deg;
+                std::printf("[Frame %lld] fps=%.1f targets=%zu det=%.1fms m1=%.2fms (%s) | TTL %.0fHz [r %.2f %.2f #] rx=(%.2f,%.2f)* pkts=%llu/%llu\n",
                             frame_idx, ema_fps, valid_count, metrics.det_ms, metrics.pose_ms,
                             metrics.used_tracking ? "TRACK" : "COLD",
-                            primary.dyaw_deg, primary.dpitch_deg, fb.yaw_deg, fb.pitch_deg);
+                            txs.tx_hz, log_dy, log_dp, fb.yaw_deg, fb.pitch_deg,
+                            static_cast<unsigned long long>(txs.tx_packets),
+                            static_cast<unsigned long long>(fb.rx_packets));
             } else {
                 std::printf("[Frame %lld] fps=%.1f targets=%zu det=%.1fms m1=%.2fms (%s)\n",
                             frame_idx, ema_fps, valid_count, metrics.det_ms, metrics.pose_ms,
