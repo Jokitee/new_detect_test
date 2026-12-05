@@ -451,7 +451,12 @@ void TtlSerial::tx_pid_loop() {
 
         if (target_fresh) {
             if (fb.valid && tgt.has_world_setpoint) {
-                if (!has_filt_sp) {
+                if (sp_alpha >= 0.999) {
+                    filt_world_yaw_deg = tgt.world_yaw_deg;
+                    filt_world_pitch_deg = tgt.world_pitch_deg;
+                    last_sp_time = tgt.update_time;
+                    has_filt_sp = true;
+                } else if (!has_filt_sp) {
                     filt_world_yaw_deg = tgt.world_yaw_deg;
                     filt_world_pitch_deg = tgt.world_pitch_deg;
                     last_sp_time = tgt.update_time;

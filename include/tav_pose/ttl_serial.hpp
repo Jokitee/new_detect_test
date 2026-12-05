@@ -25,18 +25,18 @@ struct PidAxisGains {
     double i_zone_deg = 3.0;
     double i_max_deg = 1.0;
     double deadband_deg = 0.12;
-    double max_out_deg = 10.0;
-    double d_lpf_alpha = 0.40;
+    double max_out_deg = 30.0;
+    double d_lpf_alpha = 1.0;
 };
 
 struct SerialPidConfig {
     int period_ms = 20;               // 20ms = 50 Hz TX loop matching 50 Hz RX feedback
     int target_timeout_ms = 250;      // Stop/zero TX if vision target hasn't updated within timeout
-    double setpoint_lpf_alpha = 0.45; // Low-pass filter on new vision world setpoints (0..1, 1=off)
+    double setpoint_lpf_alpha = 1.0;  // 1.0 = no setpoint LPF
     bool append_newline = false;
     bool zero_on_lost = false;
-    PidAxisGains yaw{0.42, 0.05, 0.010, 3.0, 1.0, 0.12, 10.0, 0.40};
-    PidAxisGains pitch{0.38, 0.00, 0.008, 2.0, 0.5, 0.12, 5.0, 0.40};
+    PidAxisGains yaw{0.42, 0.05, 0.010, 3.0, 1.0, 0.12, 30.0, 1.0};
+    PidAxisGains pitch{0.38, 0.00, 0.008, 2.0, 0.5, 0.12, 10.0, 1.0};
 };
 
 struct SerialAimTarget {

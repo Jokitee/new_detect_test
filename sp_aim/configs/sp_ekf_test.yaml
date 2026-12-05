@@ -68,7 +68,7 @@ bullet_speed: 25.0                     # 默认弹速 (m/s)
 # 7. 20ms (50Hz) TTL 串口闭环 PID 发包参数（电控已含重力补偿与前馈，抑制50Hz延时震荡）
 serial_period_ms: 20
 serial_target_timeout_ms: 250
-pid_setpoint_lpf_alpha: 0.45
+pid_setpoint_lpf_alpha: 1.0
 pid_yaw_kp: 0.42
 pid_yaw_ki: 0.05
 pid_yaw_kd: 0.010
@@ -78,6 +78,6 @@ pid_pitch_kd: 0.008
 pid_i_zone_deg: 3.0
 pid_i_max_deg: 1.0
 pid_deadband_deg: 0.12
-pid_yaw_max_out_deg: 10.0
-pid_pitch_max_out_deg: 5.0
+pid_yaw_max_out_deg: 30.0
+pid_pitch_max_out_deg: 10.0
 

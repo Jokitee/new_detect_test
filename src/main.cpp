@@ -143,10 +143,10 @@ struct Args {
     double pid_i_zone_deg = 3.0;
     double pid_i_max_deg = 1.0;
     double pid_deadband_deg = 0.12;
-    double pid_sp_alpha = 0.45;         // Vision world-setpoint LPF alpha (0..1, 1=off)
+    double pid_sp_alpha = 1.0;          // Vision world-setpoint LPF alpha (1.0=off)
     double pid_max_out_deg = -1.0;       // >=0 overrides both axis limits
-    double pid_yaw_max_out_deg = 10.0;   // Yaw max output clamp (deg)
-    double pid_pitch_max_out_deg = 5.0;  // Pitch max output clamp (deg)
+    double pid_yaw_max_out_deg = 30.0;   // Yaw max output clamp (deg)
+    double pid_pitch_max_out_deg = 10.0; // Pitch max output clamp (deg)
 };
 
 void print_usage() {
@@ -214,9 +214,9 @@ void print_usage() {
         << "  --pid-izone <deg>    Integral separation zone deg (default 3.0)\n"
         << "  --pid-imax <deg>     Max integral contribution deg (default 1.0)\n"
         << "  --pid-deadband <deg> Error deadband deg (default 0.12)\n"
-        << "  --pid-sp-alpha <a>   Vision world-setpoint LPF alpha 0..1 (default 0.45)\n"
-        << "  --pid-yaw-max-out <deg>   Max yaw TX delta clamp deg (default 10.0)\n"
-        << "  --pid-pitch-max-out <deg> Max pitch TX delta clamp deg (default 5.0)\n"
+        << "  --pid-sp-alpha <a>   Vision world-setpoint LPF alpha 0..1 (default 1.0 = off)\n"
+        << "  --pid-yaw-max-out <deg>   Max yaw TX delta clamp deg (default 30.0)\n"
+        << "  --pid-pitch-max-out <deg> Max pitch TX delta clamp deg (default 10.0)\n"
         << "  --pid-max-out <deg>  Override both axis TX delta clamps (deg)\n"
         << "  --show               Display cv::imshow window (already enabled by default in camera/video mode)\n"
         << "  --no-show            Disable cv::imshow window (headless recording)\n";
