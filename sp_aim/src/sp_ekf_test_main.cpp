@@ -183,20 +183,21 @@ int main(int argc, char* argv[]) {
         }
         pid_cfg.period_ms = (serial_period_cli > 0) ? serial_period_cli : read_i("serial_period_ms", 20);
         pid_cfg.target_timeout_ms = read_i("serial_target_timeout_ms", 250);
-        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 0.85);
-        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.80);
-        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.035);
-        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 0.90);
-        pid_cfg.pitch.ki = read_d("pid_pitch_ki", 0.80);
-        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.030);
+        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 0.75);
+        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.10);
+        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.018);
+        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 0.60);
+        pid_cfg.pitch.ki = read_d("pid_pitch_ki", 0.00);
+        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.012);
         const double izone = read_d("pid_i_zone_deg", 4.0);
-        const double imax = read_d("pid_i_max_deg", 3.0);
+        const double imax = read_d("pid_i_max_deg", 1.5);
         const double db = read_d("pid_deadband_deg", 0.05);
-        const double mout = read_d("pid_max_out_deg", 35.0);
+        const double legacy_mout = read_d("pid_max_out_deg", -1.0);
         pid_cfg.yaw.i_zone_deg = pid_cfg.pitch.i_zone_deg = izone;
         pid_cfg.yaw.i_max_deg = pid_cfg.pitch.i_max_deg = imax;
         pid_cfg.yaw.deadband_deg = pid_cfg.pitch.deadband_deg = db;
-        pid_cfg.yaw.max_out_deg = pid_cfg.pitch.max_out_deg = mout;
+        pid_cfg.yaw.max_out_deg = (legacy_mout >= 0.0) ? legacy_mout : read_d("pid_yaw_max_out_deg", 5.0);
+        pid_cfg.pitch.max_out_deg = (legacy_mout >= 0.0) ? legacy_mout : read_d("pid_pitch_max_out_deg", 3.0);
     }
 
     std::unique_ptr<tav_pose::MvCamera> mv_cam;

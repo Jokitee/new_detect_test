@@ -131,9 +131,9 @@ struct Args {
     double muzzle_offset_z_mm = 30.0;   // Muzzle is 30mm above IMU (+Z up)
     int serial_period_ms = 20;          // 20ms = 50Hz TX loop matching 50Hz RX feedback
     int serial_timeout_ms = 250;        // Stop/zero TX if no valid target update within timeout
-    double pid_kp = -1.0;               // >=0 overrides Kp for both axes (default yaw=0.85, pitch=0.90)
-    double pid_ki = -1.0;               // >=0 overrides Ki for both axes (default 0.80)
-    double pid_kd = -1.0;               // >=0 overrides Kd for both axes (default yaw=0.035, pitch=0.030)
+    double pid_kp = -1.0;               // >=0 overrides Kp for both axes (default yaw=0.75, pitch=0.60)
+    double pid_ki = -1.0;               // >=0 overrides Ki for both axes (default yaw=0.10, pitch=0.00)
+    double pid_kd = -1.0;               // >=0 overrides Kd for both axes (default yaw=0.018, pitch=0.012)
     double pid_yaw_kp = -1.0;           // <0 -> inherit pid_kp or 50Hz default
     double pid_yaw_ki = -1.0;
     double pid_yaw_kd = -1.0;
@@ -141,9 +141,11 @@ struct Args {
     double pid_pitch_ki = -1.0;
     double pid_pitch_kd = -1.0;
     double pid_i_zone_deg = 4.0;
-    double pid_i_max_deg = 3.0;
+    double pid_i_max_deg = 1.5;
     double pid_deadband_deg = 0.05;
-    double pid_max_out_deg = 35.0;
+    double pid_max_out_deg = -1.0;      // >=0 overrides both axis limits
+    double pid_yaw_max_out_deg = 5.0;   // Yaw max output clamp (deg)
+    double pid_pitch_max_out_deg = 3.0; // Pitch max output clamp (deg)
 };
 
 void print_usage() {
@@ -203,15 +205,17 @@ void print_usage() {
         << "  --muzzle-imu-z <mm>  Muzzle Z offset relative to IMU up (+30.0 mm)\n"
         << "  --serial-period-ms <ms> TTL TX PID control period ms (default 20 = 50Hz)\n"
         << "  --serial-timeout-ms <ms> Target hold timeout ms before zero/stop (default 250)\n"
-        << "  --pid-kp <v>         Override PID Kp for both axes (default yaw=0.85, pitch=0.90)\n"
-        << "  --pid-ki <v>         Override PID Ki for both axes (default 0.80)\n"
-        << "  --pid-kd <v>         Override PID Kd on IMU measurement rate (default yaw=0.035, pitch=0.030)\n"
+        << "  --pid-kp <v>         Override PID Kp for both axes (default yaw=0.75, pitch=0.60)\n"
+        << "  --pid-ki <v>         Override PID Ki for both axes (default yaw=0.10, pitch=0.00)\n"
+        << "  --pid-kd <v>         Override PID Kd on IMU measurement rate (default yaw=0.018, pitch=0.012)\n"
         << "  --pid-yaw-kp/ki/kd   Override yaw PID gains separately\n"
         << "  --pid-pitch-kp/ki/kd Override pitch PID gains separately\n"
         << "  --pid-izone <deg>    Integral separation zone deg (default 4.0)\n"
-        << "  --pid-imax <deg>     Max integral contribution deg (default 3.0)\n"
+        << "  --pid-imax <deg>     Max integral contribution deg (default 1.5)\n"
         << "  --pid-deadband <deg> Error deadband deg (default 0.05)\n"
-        << "  --pid-max-out <deg>  Max TX delta clamp deg (default 35.0)\n"
+        << "  --pid-yaw-max-out <deg>   Max yaw TX delta clamp deg (default 5.0)\n"
+        << "  --pid-pitch-max-out <deg> Max pitch TX delta clamp deg (default 3.0)\n"
+        << "  --pid-max-out <deg>  Override both axis TX delta clamps (deg)\n"
         << "  --show               Display cv::imshow window (already enabled by default in camera/video mode)\n"
         << "  --no-show            Disable cv::imshow window (headless recording)\n";
 }
@@ -296,6 +300,8 @@ Args parse_args(int argc, char** argv) {
         else if (k == "--pid-izone") a.pid_i_zone_deg = std::stod(next());
         else if (k == "--pid-imax") a.pid_i_max_deg = std::stod(next());
         else if (k == "--pid-deadband") a.pid_deadband_deg = std::stod(next());
+        else if (k == "--pid-yaw-max-out") a.pid_yaw_max_out_deg = std::stod(next());
+        else if (k == "--pid-pitch-max-out") a.pid_pitch_max_out_deg = std::stod(next());
         else if (k == "--pid-max-out") a.pid_max_out_deg = std::stod(next());
         else if (k == "--bgr") a.use_bgr = true;
         else if (k == "--show") a.force_show = true;
@@ -703,7 +709,7 @@ tav_pose::SerialPidConfig build_serial_pid_config(const Args& args) {
     cfg.append_newline = args.serial_newline;
     cfg.zero_on_lost = args.serial_zero_on_lost;
 
-    auto fill_axis = [&](tav_pose::PidAxisGains g, double akp, double aki, double akd) {
+    auto fill_axis = [&](tav_pose::PidAxisGains g, double akp, double aki, double akd, double amax) {
         if (akp >= 0.0) g.kp = akp;
         else if (args.pid_kp >= 0.0) g.kp = args.pid_kp;
         if (aki >= 0.0) g.ki = aki;
@@ -713,11 +719,11 @@ tav_pose::SerialPidConfig build_serial_pid_config(const Args& args) {
         g.i_zone_deg = args.pid_i_zone_deg;
         g.i_max_deg = args.pid_i_max_deg;
         g.deadband_deg = args.pid_deadband_deg;
-        g.max_out_deg = args.pid_max_out_deg;
+        g.max_out_deg = (args.pid_max_out_deg >= 0.0) ? args.pid_max_out_deg : amax;
         return g;
     };
-    cfg.yaw = fill_axis(cfg.yaw, args.pid_yaw_kp, args.pid_yaw_ki, args.pid_yaw_kd);
-    cfg.pitch = fill_axis(cfg.pitch, args.pid_pitch_kp, args.pid_pitch_ki, args.pid_pitch_kd);
+    cfg.yaw = fill_axis(cfg.yaw, args.pid_yaw_kp, args.pid_yaw_ki, args.pid_yaw_kd, args.pid_yaw_max_out_deg);
+    cfg.pitch = fill_axis(cfg.pitch, args.pid_pitch_kp, args.pid_pitch_ki, args.pid_pitch_kd, args.pid_pitch_max_out_deg);
     return cfg;
 }
 

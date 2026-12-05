@@ -65,17 +65,18 @@ t_camera2gimbal: [0.124, 0.0, 0.084]   # 相机光心相对IMU/云台中心 (m; 
 t_muzzle2gimbal: [0.200, 0.0, 0.030]   # 枪口相对IMU/云台中心 (m; X=+200mm前, Z=+30mm上)
 bullet_speed: 25.0                     # 默认弹速 (m/s)
 
-# 7. 20ms (50Hz) TTL 串口闭环 PID 发包参数（与下位机 50Hz 收发节奏匹配）
+# 7. 20ms (50Hz) TTL 串口闭环 PID 发包参数（电控已含重力补偿与前馈，Pitch 采用快速阻尼 PD）
 serial_period_ms: 20
 serial_target_timeout_ms: 250
-pid_yaw_kp: 0.85
-pid_yaw_ki: 0.80
-pid_yaw_kd: 0.035
-pid_pitch_kp: 0.90
-pid_pitch_ki: 0.80
-pid_pitch_kd: 0.030
+pid_yaw_kp: 0.75
+pid_yaw_ki: 0.10
+pid_yaw_kd: 0.018
+pid_pitch_kp: 0.60
+pid_pitch_ki: 0.00
+pid_pitch_kd: 0.012
 pid_i_zone_deg: 4.0
-pid_i_max_deg: 3.0
+pid_i_max_deg: 1.5
 pid_deadband_deg: 0.05
-pid_max_out_deg: 35.0
+pid_yaw_max_out_deg: 5.0
+pid_pitch_max_out_deg: 3.0
 
