@@ -125,10 +125,10 @@ struct Args {
     bool serial_zero_on_lost = false;
     double cam_offset_x_mm = 124.0;     // Camera is 124mm forward of IMU along optical axis (+X)
     double cam_offset_y_mm = 0.0;       // Coplanar in XOZ plane (0mm left/right)
-    double cam_offset_z_mm = 84.0;      // Camera is 84mm above IMU (+Z up)
+    double cam_offset_z_mm = -84.0;     // Camera is 84mm below IMU (+Z up -> -84.0)
     double muzzle_offset_x_mm = 200.0;  // Muzzle is 200mm forward of IMU along barrel (+X)
     double muzzle_offset_y_mm = 0.0;    // Coplanar in XOZ plane (0mm left/right)
-    double muzzle_offset_z_mm = 30.0;   // Muzzle is 30mm above IMU (+Z up)
+    double muzzle_offset_z_mm = -30.0;  // Muzzle is 30mm below IMU (+Z up -> -30.0, 54mm above camera)
     int serial_period_ms = 20;          // 20ms = 50Hz TX loop matching 50Hz RX feedback
     int serial_timeout_ms = 250;        // Stop/zero TX if no valid target update within timeout
     double pid_kp = -1.0;               // >=0 overrides Kp for both axes (default yaw=0.42, pitch=0.38)
@@ -200,10 +200,10 @@ void print_usage() {
         << "  --serial-zero-lost   Send `r 0.00 0.00 #` when no valid target is detected\n"
         << "  --cam-imu-x <mm>     Camera X offset relative to IMU forward (+124.0 mm)\n"
         << "  --cam-imu-y <mm>     Camera Y offset relative to IMU left (0.0 mm)\n"
-        << "  --cam-imu-z <mm>     Camera Z offset relative to IMU up (+84.0 mm)\n"
+        << "  --cam-imu-z <mm>     Camera Z offset relative to IMU up (-84.0 mm = 84mm below)\n"
         << "  --muzzle-imu-x <mm>  Muzzle X offset relative to IMU forward (+200.0 mm)\n"
         << "  --muzzle-imu-y <mm>  Muzzle Y offset relative to IMU left (0.0 mm)\n"
-        << "  --muzzle-imu-z <mm>  Muzzle Z offset relative to IMU up (+30.0 mm)\n"
+        << "  --muzzle-imu-z <mm>  Muzzle Z offset relative to IMU up (-30.0 mm = 30mm below)\n"
         << "  --serial-period-ms <ms> TTL TX PID control period ms (default 20 = 50Hz)\n"
         << "  --serial-timeout-ms <ms> Target hold timeout ms before zero/stop (default 250)\n"
         << "  --pid-kp <v>         Override PID Kp for both axes (default yaw=0.42, pitch=0.38)\n"
