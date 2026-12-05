@@ -183,15 +183,16 @@ int main(int argc, char* argv[]) {
         }
         pid_cfg.period_ms = (serial_period_cli > 0) ? serial_period_cli : read_i("serial_period_ms", 20);
         pid_cfg.target_timeout_ms = read_i("serial_target_timeout_ms", 250);
-        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 0.75);
-        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.10);
-        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.018);
-        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 0.60);
+        pid_cfg.setpoint_lpf_alpha = read_d("pid_setpoint_lpf_alpha", 0.45);
+        pid_cfg.yaw.kp = read_d("pid_yaw_kp", 0.42);
+        pid_cfg.yaw.ki = read_d("pid_yaw_ki", 0.05);
+        pid_cfg.yaw.kd = read_d("pid_yaw_kd", 0.010);
+        pid_cfg.pitch.kp = read_d("pid_pitch_kp", 0.38);
         pid_cfg.pitch.ki = read_d("pid_pitch_ki", 0.00);
-        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.012);
-        const double izone = read_d("pid_i_zone_deg", 4.0);
-        const double imax = read_d("pid_i_max_deg", 1.5);
-        const double db = read_d("pid_deadband_deg", 0.05);
+        pid_cfg.pitch.kd = read_d("pid_pitch_kd", 0.008);
+        const double izone = read_d("pid_i_zone_deg", 3.0);
+        const double imax = read_d("pid_i_max_deg", 1.0);
+        const double db = read_d("pid_deadband_deg", 0.12);
         const double legacy_mout = read_d("pid_max_out_deg", -1.0);
         pid_cfg.yaw.i_zone_deg = pid_cfg.pitch.i_zone_deg = izone;
         pid_cfg.yaw.i_max_deg = pid_cfg.pitch.i_max_deg = imax;
@@ -273,6 +274,7 @@ int main(int argc, char* argv[]) {
         double t_sec = static_cast<double>(frame_idx) / stream_fps;
         Eigen::Quaterniond q = Eigen::Quaterniond::Identity();
         std::chrono::steady_clock::time_point timestamp;
+        std::chrono::steady_clock::time_point pose_timestamp;
 
         if (use_camera) {
             if (!mv_cam->grab(frame, 80, &mv_res) || frame.empty()) {
@@ -283,6 +285,8 @@ int main(int argc, char* argv[]) {
                 continue;
             }
             timestamp = std::chrono::steady_clock::now();
+            pose_timestamp = timestamp -
+                             std::chrono::microseconds(static_cast<long long>(exposure_us * 0.5));
         } else {
             if (!video_cap.read(frame) || frame.empty()) break;
             if (has_imu) {
@@ -292,6 +296,7 @@ int main(int argc, char* argv[]) {
                 }
             }
             timestamp = t0 + std::chrono::microseconds(static_cast<long long>(t_sec * 1e6));
+            pose_timestamp = std::chrono::steady_clock::now();
         }
 
         const tav_pose::CameraIntrinsics* active_K_ptr = nullptr;
@@ -312,9 +317,10 @@ int main(int argc, char* argv[]) {
         constexpr double kDeg2Rad = CV_PI / 180.0;
         constexpr double kRad2Deg = 180.0 / CV_PI;
         const tav_pose::GimbalFeedback fb = serial.latest_feedback();
-        if (!has_imu && fb.valid && std::isfinite(fb.yaw_deg) && std::isfinite(fb.pitch_deg)) {
+        const tav_pose::GimbalFeedback fb_img = serial.feedback_at(pose_timestamp);
+        if (!has_imu && fb_img.valid && std::isfinite(fb_img.yaw_deg) && std::isfinite(fb_img.pitch_deg)) {
             q = Eigen::Quaterniond(tools::rotation_matrix(
-                Eigen::Vector3d(fb.yaw_deg * kDeg2Rad, fb.pitch_deg * kDeg2Rad, 0.0))).normalized();
+                Eigen::Vector3d(fb_img.yaw_deg * kDeg2Rad, fb_img.pitch_deg * kDeg2Rad, 0.0))).normalized();
         }
         solver.set_R_gimbal2world(q);
 

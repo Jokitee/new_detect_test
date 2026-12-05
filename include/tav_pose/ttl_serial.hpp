@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -18,23 +19,24 @@ struct GimbalFeedback {
 };
 
 struct PidAxisGains {
-    double kp = 0.75;
-    double ki = 0.10;
-    double kd = 0.018;
-    double i_zone_deg = 4.0;
-    double i_max_deg = 1.5;
-    double deadband_deg = 0.05;
+    double kp = 0.42;
+    double ki = 0.05;
+    double kd = 0.010;
+    double i_zone_deg = 3.0;
+    double i_max_deg = 1.0;
+    double deadband_deg = 0.12;
     double max_out_deg = 5.0;
-    double d_lpf_alpha = 0.45;
+    double d_lpf_alpha = 0.40;
 };
 
 struct SerialPidConfig {
-    int period_ms = 20;           // 20ms = 50 Hz TX loop matching 50 Hz RX feedback
-    int target_timeout_ms = 250;  // Stop/zero TX if vision target hasn't updated within timeout
+    int period_ms = 20;               // 20ms = 50 Hz TX loop matching 50 Hz RX feedback
+    int target_timeout_ms = 250;      // Stop/zero TX if vision target hasn't updated within timeout
+    double setpoint_lpf_alpha = 0.45; // Low-pass filter on new vision world setpoints (0..1, 1=off)
     bool append_newline = false;
     bool zero_on_lost = false;
-    PidAxisGains yaw{0.75, 0.10, 0.018, 4.0, 1.5, 0.05, 5.0, 0.45};
-    PidAxisGains pitch{0.60, 0.00, 0.012, 2.0, 1.0, 0.05, 3.0, 0.45};
+    PidAxisGains yaw{0.42, 0.05, 0.010, 3.0, 1.0, 0.12, 5.0, 0.40};
+    PidAxisGains pitch{0.38, 0.00, 0.008, 2.0, 0.5, 0.12, 3.0, 0.40};
 };
 
 struct SerialAimTarget {
@@ -109,6 +111,9 @@ public:
     /// Returns the most recently parsed `yaw  pitch *` packet.
     GimbalFeedback latest_feedback() const;
 
+    /// Returns interpolated gimbal feedback aligned to `t` (for camera-exposure synchronization).
+    GimbalFeedback feedback_at(std::chrono::steady_clock::time_point t) const;
+
     /// Returns latest 100Hz PID TX status for logging/HUD.
     SerialTxStatus latest_tx_status() const;
 
@@ -139,6 +144,7 @@ private:
     mutable std::mutex tx_status_mutex_;
     std::string rx_buf_;
     GimbalFeedback feedback_;
+    std::deque<GimbalFeedback> rx_history_;
     SerialAimTarget aim_target_;
     SerialTxStatus tx_status_;
     PidAxisState pid_yaw_;

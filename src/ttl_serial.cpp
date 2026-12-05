@@ -101,6 +101,7 @@ bool TtlSerial::open(const std::string& device_path, int baud, std::string* err_
         std::lock_guard<std::mutex> lk(rx_mutex_);
         rx_buf_.clear();
         feedback_ = GimbalFeedback{};
+        rx_history_.clear();
     }
     {
         std::lock_guard<std::mutex> lk(aim_mutex_);
@@ -191,6 +192,32 @@ GimbalFeedback TtlSerial::latest_feedback() const {
     return feedback_;
 }
 
+GimbalFeedback TtlSerial::feedback_at(std::chrono::steady_clock::time_point t) const {
+    std::lock_guard<std::mutex> lk(rx_mutex_);
+    if (rx_history_.empty()) return feedback_;
+    if (t <= rx_history_.front().last_rx_time) return rx_history_.front();
+    if (t >= rx_history_.back().last_rx_time) return rx_history_.back();
+
+    for (size_t i = 1; i < rx_history_.size(); ++i) {
+        const auto& a = rx_history_[i - 1];
+        const auto& b = rx_history_[i];
+        if (t <= b.last_rx_time) {
+            const double span =
+                std::chrono::duration<double>(b.last_rx_time - a.last_rx_time).count();
+            if (span <= 1e-6) return b;
+            const double u = std::clamp(
+                std::chrono::duration<double>(t - a.last_rx_time).count() / span, 0.0, 1.0);
+            GimbalFeedback out = b;
+            out.yaw_deg = PidAxisState::wrap_deg_180(
+                a.yaw_deg + u * PidAxisState::wrap_deg_180(b.yaw_deg - a.yaw_deg));
+            out.pitch_deg = a.pitch_deg + u * (b.pitch_deg - a.pitch_deg);
+            out.last_rx_time = t;
+            return out;
+        }
+    }
+    return rx_history_.back();
+}
+
 void TtlSerial::feed_rx_bytes_for_test(const std::string& chunk) {
     process_rx_bytes(chunk.data(), chunk.size());
 }
@@ -253,6 +280,10 @@ void TtlSerial::process_rx_bytes(const char* data, size_t len) {
             feedback_.pitch_deg = pitch_deg;
             feedback_.rx_packets += 1;
             feedback_.last_rx_time = std::chrono::steady_clock::now();
+            rx_history_.push_back(feedback_);
+            while (rx_history_.size() > 64) {
+                rx_history_.pop_front();
+            }
         }
     }
 }
@@ -316,7 +347,11 @@ double PidAxisState::step(double err_deg,
 
     const double u = std::clamp(p_term + i_term + d_term,
                                 -gains.max_out_deg, gains.max_out_deg);
-    return (eff_err == 0.0 && std::abs(i_term) < 1e-6) ? 0.0 : u;
+    if (std::abs(err_deg) < gains.deadband_deg) {
+        integral_ *= 0.90;
+        return 0.0;
+    }
+    return u;
 }
 
 void TtlSerial::start_pid_tx_loop(const SerialPidConfig& cfg) {
@@ -370,9 +405,15 @@ void TtlSerial::tx_pid_loop() {
     }
 
     const auto period = std::chrono::milliseconds(cfg.period_ms);
+    const double sp_alpha = std::clamp(cfg.setpoint_lpf_alpha, 0.05, 1.0);
     auto next_tick = std::chrono::steady_clock::now() + period;
     auto prev_step = std::chrono::steady_clock::now();
     double ema_hz = 1000.0 / cfg.period_ms;
+
+    bool has_filt_sp = false;
+    double filt_world_yaw_deg = 0.0;
+    double filt_world_pitch_deg = 0.0;
+    std::chrono::steady_clock::time_point last_sp_time{};
 
     while (tx_running_.load() && running_.load() && is_open()) {
         std::this_thread::sleep_until(next_tick);
@@ -410,11 +451,24 @@ void TtlSerial::tx_pid_loop() {
 
         if (target_fresh) {
             if (fb.valid && tgt.has_world_setpoint) {
-                err_yaw = PidAxisState::wrap_deg_180(tgt.world_yaw_deg - fb.yaw_deg);
-                err_pitch = tgt.world_pitch_deg - fb.pitch_deg;
+                if (!has_filt_sp) {
+                    filt_world_yaw_deg = tgt.world_yaw_deg;
+                    filt_world_pitch_deg = tgt.world_pitch_deg;
+                    last_sp_time = tgt.update_time;
+                    has_filt_sp = true;
+                } else if (tgt.update_time != last_sp_time) {
+                    filt_world_yaw_deg = PidAxisState::wrap_deg_180(
+                        filt_world_yaw_deg +
+                        sp_alpha * PidAxisState::wrap_deg_180(tgt.world_yaw_deg - filt_world_yaw_deg));
+                    filt_world_pitch_deg += sp_alpha * (tgt.world_pitch_deg - filt_world_pitch_deg);
+                    last_sp_time = tgt.update_time;
+                }
+                err_yaw = PidAxisState::wrap_deg_180(filt_world_yaw_deg - fb.yaw_deg);
+                err_pitch = filt_world_pitch_deg - fb.pitch_deg;
                 cmd_yaw = pid_yaw_.step(err_yaw, true, fb.yaw_deg, dt_s, cfg.yaw);
                 cmd_pitch = pid_pitch_.step(err_pitch, true, fb.pitch_deg, dt_s, cfg.pitch);
             } else {
+                has_filt_sp = false;
                 err_yaw = tgt.fallback_dyaw_deg;
                 err_pitch = tgt.fallback_dpitch_deg;
                 cmd_yaw = pid_yaw_.step(err_yaw, false, 0.0, dt_s, cfg.yaw);
@@ -423,6 +477,7 @@ void TtlSerial::tx_pid_loop() {
             sent_ok = send_aim_delta(cmd_yaw, cmd_pitch, cfg.append_newline);
             tx_active = sent_ok;
         } else {
+            has_filt_sp = false;
             pid_yaw_.reset();
             pid_pitch_.reset();
             if (cfg.zero_on_lost) {
