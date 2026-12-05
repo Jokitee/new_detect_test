@@ -78,6 +78,6 @@ pid_pitch_kd: 0.008
 pid_i_zone_deg: 3.0
 pid_i_max_deg: 1.0
 pid_deadband_deg: 0.12
-pid_yaw_max_out_deg: 5.0
-pid_pitch_max_out_deg: 3.0
+pid_yaw_max_out_deg: 10.0
+pid_pitch_max_out_deg: 5.0
 

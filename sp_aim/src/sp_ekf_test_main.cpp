@@ -197,8 +197,8 @@ int main(int argc, char* argv[]) {
         pid_cfg.yaw.i_zone_deg = pid_cfg.pitch.i_zone_deg = izone;
         pid_cfg.yaw.i_max_deg = pid_cfg.pitch.i_max_deg = imax;
         pid_cfg.yaw.deadband_deg = pid_cfg.pitch.deadband_deg = db;
-        pid_cfg.yaw.max_out_deg = (legacy_mout >= 0.0) ? legacy_mout : read_d("pid_yaw_max_out_deg", 5.0);
-        pid_cfg.pitch.max_out_deg = (legacy_mout >= 0.0) ? legacy_mout : read_d("pid_pitch_max_out_deg", 3.0);
+        pid_cfg.yaw.max_out_deg = (legacy_mout >= 0.0) ? legacy_mout : read_d("pid_yaw_max_out_deg", 10.0);
+        pid_cfg.pitch.max_out_deg = (legacy_mout >= 0.0) ? legacy_mout : read_d("pid_pitch_max_out_deg", 5.0);
     }
 
     std::unique_ptr<tav_pose::MvCamera> mv_cam;
