@@ -104,7 +104,7 @@ struct Args {
     bool undistort = true;
 
     // Camera & video output options
-    double exposure_us = 8000.0;  // 8 ms default exposure (only exposure differs from example1.cpp)
+    double exposure_us = 10000.0;  // 10 ms default exposure (only exposure differs from example1.cpp)
     int cam_width = 640;
     int cam_height = 480;
     bool downsample = true;       // 640x480 -> 448x336 (0.7x INTER_AREA, no crop)
