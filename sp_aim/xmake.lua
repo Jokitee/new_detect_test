@@ -56,6 +56,7 @@ target("sp_ekf_test")
         path.join(root_dir, "src", "sparse_edge_pose.cpp"),
         path.join(root_dir, "src", "mv_camera.cpp"),
         path.join(sp_dir, "src", "pure_m1_bridge.cpp"),
+        path.join(sp_dir, "src", "imm_ukf_observer.cpp"),
         path.join(sp_dir, "src", "m1_tracker.cpp"),
         path.join(sp_dir, "src", "sp_ekf_test_main.cpp")
     )
@@ -336,3 +337,29 @@ target("sp_ekf_test")
         add_syslinks("pthread", "dl")
         add_ldflags("-rdynamic")
     end
+
+-- Pure-Eigen standalone verification & latency benchmark for G5_ObjDecoupled_IMM_UKF
+-- Build & run on Linux: `cd cpp_deploy/sp_aim && xmake build imm_ukf_bench && xmake run imm_ukf_bench`
+target("imm_ukf_bench")
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++17")
+    add_includedirs(path.join(sp_dir, "include"))
+    add_files(
+        path.join(sp_dir, "src", "imm_ukf_observer.cpp"),
+        path.join(sp_dir, "src", "imm_ukf_bench_main.cpp")
+    )
+    on_load(function (target)
+        import("lib.detect.find_package")
+        for _, n in ipairs({"pkgconfig::eigen3", "cmake::Eigen3"}) do
+            local pkg = find_package(n)
+            if pkg then
+                if pkg.includedirs then target:add("includedirs", pkg.includedirs) end
+                if pkg.sysincludedirs then target:add("includedirs", pkg.sysincludedirs) end
+                return
+            end
+        end
+        for _, inc in ipairs({"/usr/include/eigen3", "/usr/local/include/eigen3"}) do
+            if os.isdir(inc) then target:add("includedirs", inc) end
+        end
+    end)

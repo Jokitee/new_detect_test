@@ -157,6 +157,8 @@ PureM1Tracker::PureM1Tracker(const std::string& config_path, PureM1Solver& solve
     max_temp_lost_count_ = read_yaml_or<int>(yaml, "max_temp_lost_count", 15);
     outpost_max_temp_lost_count_ = read_yaml_or<int>(yaml, "outpost_max_temp_lost_count", 75);
     normal_temp_lost_count_ = max_temp_lost_count_;
+    const std::string obs_type = read_yaml_or<std::string>(yaml, "observer_type", "ekf");
+    use_imm_ukf_ = (obs_type == "imm_ukf" || obs_type == "g5" || obs_type == "G5");
 }
 
 std::list<auto_aim::Target> PureM1Tracker::track(std::list<SolvedArmor>& armors,
@@ -272,6 +274,34 @@ bool PureM1Tracker::set_target(std::list<SolvedArmor>& armors,
         Eigen::VectorXd P0_dig{{1, 64, 1, 64, 1, 64, 0.4, 100, 1, 1, 1}};
         target_ = auto_aim::Target(item.armor, t, 0.2, 4, P0_dig);
     }
+
+    if (use_imm_ukf_) {
+        sp_new::ImmUkfConfig cfg;
+        if (is_balance) {
+            cfg.armor_num = 2;
+            cfg.r_init = 0.20;
+        } else if (item.armor.name == auto_aim::ArmorName::outpost) {
+            cfg.armor_num = 3;
+            cfg.r_init = 0.2765;
+            cfg.fixed_geometry = true;
+            cfg.nu1_steady = 0.5;
+            cfg.nu2_steady = 0.1;
+            cfg.sigma_a_xy = 0.5;
+            cfg.sigma_alpha = 0.5;
+        } else if (item.armor.name == auto_aim::ArmorName::base) {
+            cfg.armor_num = 3;
+            cfg.r_init = 0.3205;
+            cfg.fixed_geometry = true;
+            cfg.nu1_steady = 0.5;
+            cfg.nu2_steady = 0.1;
+            cfg.sigma_a_xy = 0.5;
+            cfg.sigma_alpha = 0.5;
+        } else {
+            cfg.armor_num = 4;
+            cfg.r_init = 0.20;
+        }
+        target_.enable_imm_ukf(item.armor, cfg);
+    }
     return true;
 }
 
@@ -280,18 +310,15 @@ bool PureM1Tracker::update_target(std::list<SolvedArmor>& armors,
                                   const tav_pose::CameraIntrinsics* active_K) {
     target_.predict(t);
 
-    int found_count = 0;
-    for (const auto& item : armors) {
-        if (item.armor.name != target_.name || item.armor.type != target_.armor_type) continue;
-        found_count++;
-    }
-    if (found_count == 0) return false;
-
+    std::vector<auto_aim::Armor> matched_batch;
     for (auto& item : armors) {
         if (item.armor.name != target_.name || item.armor.type != target_.armor_type) continue;
         solver_.solve(item, active_K);
-        target_.update(item.armor);
+        matched_batch.push_back(item.armor);
     }
+    if (matched_batch.empty()) return false;
+
+    target_.update_batch(matched_batch);
     return true;
 }
 

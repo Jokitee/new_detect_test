@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "armor.hpp"
+#include "sp_new/imm_ukf_observer.hpp"
 #include "tools/extended_kalman_filter.hpp"
 
 namespace auto_aim
@@ -32,6 +33,10 @@ public:
   void predict(std::chrono::steady_clock::time_point t);
   void predict(double dt);
   void update(const Armor & armor);
+  void update_batch(const std::vector<Armor> & armors);
+  void enable_imm_ukf(const Armor & init_armor, const sp_new::ImmUkfConfig & cfg);
+  bool using_imm_ukf() const { return imm_ukf_.has_value(); }
+  const std::optional<sp_new::ObjDecoupledImmUkf> & imm_ukf() const { return imm_ukf_; }
 
   Eigen::VectorXd ekf_x() const;
   const tools::ExtendedKalmanFilter & ekf() const;
@@ -53,6 +58,7 @@ private:
   bool is_switch_, is_converged_;
 
   tools::ExtendedKalmanFilter ekf_;
+  std::optional<sp_new::ObjDecoupledImmUkf> imm_ukf_;
   std::chrono::steady_clock::time_point t_;
 
   void update_ypda(const Armor & armor, int id);  // yaw pitch distance angle

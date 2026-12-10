@@ -72,8 +72,38 @@ void Target::predict(std::chrono::steady_clock::time_point t)
   t_ = t;
 }
 
+void Target::enable_imm_ukf(const Armor & init_armor, const sp_new::ImmUkfConfig & cfg)
+{
+  imm_ukf_.emplace(cfg);
+  sp_new::ArmorObservation obs;
+  obs.ypd = init_armor.ypd_in_world;
+  obs.xyz = init_armor.xyz_in_world;
+  obs.yaw = init_armor.ypr_in_world[0];
+  imm_ukf_->init_from_obs(obs);
+  ekf_.x = imm_ukf_->state_11d();
+  ekf_.last_nis = 0.0;
+  ekf_.recent_nis_failures.clear();
+  ekf_.recent_nis_failures.push_back(0);
+  jumped = imm_ukf_->jumped();
+  update_count_ = imm_ukf_->update_count();
+}
+
 void Target::predict(double dt)
 {
+  if (imm_ukf_.has_value()) {
+    if (dt <= 0.06) {
+      imm_ukf_->predict(dt);
+    } else {
+      // Open-loop MMSE Singer+CV forward lead (e.g. Aimer flight-time iterations)
+      imm_ukf_->predict_future_inplace(dt);
+    }
+    ekf_.x = imm_ukf_->state_11d();
+    if (this->convergened() && this->name == ArmorName::outpost && std::abs(this->ekf_.x[7]) > 2) {
+      this->ekf_.x[7] = this->ekf_.x[7] > 0 ? 2.51 : -2.51;
+    }
+    return;
+  }
+
   // 状态转移矩阵
   // clang-format off
   Eigen::MatrixXd F{
@@ -137,6 +167,11 @@ void Target::predict(double dt)
 
 void Target::update(const Armor & armor)
 {
+  if (imm_ukf_.has_value()) {
+    update_batch({armor});
+    return;
+  }
+
   // 装甲板匹配
   int id;
   auto min_angle_error = 1e10;
@@ -182,6 +217,37 @@ void Target::update(const Armor & armor)
   update_count_++;
 
   update_ypda(armor, id);
+}
+
+void Target::update_batch(const std::vector<Armor> & armors)
+{
+  if (armors.empty()) return;
+  if (!imm_ukf_.has_value()) {
+    for (const auto & a : armors) {
+      update(a);
+    }
+    return;
+  }
+
+  std::vector<sp_new::ArmorObservation> obs_list;
+  obs_list.reserve(std::min<size_t>(armors.size(), 2));
+  for (size_t i = 0; i < armors.size() && i < 2; ++i) {
+    sp_new::ArmorObservation obs;
+    obs.ypd = armors[i].ypd_in_world;
+    obs.xyz = armors[i].xyz_in_world;
+    obs.yaw = armors[i].ypr_in_world[0];
+    obs_list.push_back(obs);
+  }
+
+  imm_ukf_->update_batch(obs_list);
+  jumped = imm_ukf_->jumped();
+  update_count_ = imm_ukf_->update_count();
+  ekf_.x = imm_ukf_->state_11d();
+  ekf_.last_nis = imm_ukf_->last_nis();
+  ekf_.recent_nis_failures.push_back(imm_ukf_->last_nis_failed() ? 1 : 0);
+  if (ekf_.recent_nis_failures.size() > ekf_.window_size) {
+    ekf_.recent_nis_failures.pop_front();
+  }
 }
 
 void Target::update_ypda(const Armor & armor, int id)
@@ -240,6 +306,9 @@ std::vector<Eigen::Vector4d> Target::armor_xyza_list() const
 
 bool Target::diverged() const
 {
+  if (imm_ukf_.has_value()) {
+    return imm_ukf_->diverged();
+  }
   auto r_ok = ekf_.x[8] > 0.05 && ekf_.x[8] < 0.5;
   auto l_ok = ekf_.x[8] + ekf_.x[9] > 0.05 && ekf_.x[8] + ekf_.x[9] < 0.5;
 

@@ -57,6 +57,8 @@ public:
     PureM1Tracker(const std::string& config_path, PureM1Solver& solver);
 
     std::string state() const { return state_; }
+    bool use_imm_ukf() const { return use_imm_ukf_; }
+    void set_use_imm_ukf(bool en) { use_imm_ukf_ = en; }
 
     std::list<auto_aim::Target> track(std::list<SolvedArmor>& armors,
                                       std::chrono::steady_clock::time_point t,
@@ -71,6 +73,7 @@ private:
     int max_temp_lost_count_ = 15;
     int outpost_max_temp_lost_count_ = 75;
     int normal_temp_lost_count_ = 15;
+    bool use_imm_ukf_ = false;
 
     int detect_count_ = 0;
     int temp_lost_count_ = 0;
