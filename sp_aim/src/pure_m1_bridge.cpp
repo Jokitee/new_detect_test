@@ -108,6 +108,10 @@ PureM1ArmorDetector::PureM1ArmorDetector(const std::string& config_path, bool de
     m1_gate_enable_ = read_yaml_or<bool>(yaml, "m1_gate_enable", true);
     m1_min_edge_frac_ = read_yaml_or<double>(yaml, "m1_min_edge_frac", 0.22);
     m1_max_edge_med_px_ = read_yaml_or<double>(yaml, "m1_max_edge_med_px", 2.50);
+    m1_min_phot_contrast_ = read_yaml_or<double>(yaml, "m1_min_phot_contrast", 0.0);
+    m1_prior_enable_ = read_yaml_or<bool>(yaml, "m1_prior_enable", true);
+    m1_prior_rot_penalty_ = read_yaml_or<double>(yaml, "m1_prior_rot_penalty", 0.35);
+    m1_prior_trans_penalty_ = read_yaml_or<double>(yaml, "m1_prior_trans_penalty", 0.015);
     use_tracking_ = read_yaml_or<bool>(yaml, "m1_track", false);
     fast_1d_ = read_yaml_or<bool>(yaml, "m1_fast_1d", true);
     redetect_every_ = std::max(1, read_yaml_or<int>(yaml, "m1_redetect_every", 15));
@@ -160,10 +164,10 @@ PureM1ArmorDetector::PureM1ArmorDetector(const std::string& config_path, bool de
     const std::string c_be =
         (corner_prior_ && !corner_prior_->empty()) ? corner_prior_->backend_status().summary : "none";
     tools::logger()->info(
-        "[PureM1Bridge] model='{}' ({}) corner='{}' ({}) conf={:.2f} templates={} K_base=({:.1f},{:.1f},{:.1f},{:.1f}) undistort={}",
+        "[PureM1Bridge] model='{}' ({}) corner='{}' ({}) conf={:.2f} templates={} K_base=({:.1f},{:.1f},{:.1f},{:.1f}) undistort={} prior={} (rot_pen={:.2f}, phot_min={:.1f})",
         model_path, det_be, corner_tag, c_be,
         conf, templates_.size(), K_base_.fx, K_base_.fy, K_base_.cx, K_base_.cy,
-        use_undistort_);
+        use_undistort_, m1_prior_enable_, m1_prior_rot_penalty_, m1_min_phot_contrast_);
 }
 
 void PureM1ArmorDetector::ensure_undistort_maps(const cv::Size& sz, const tav_pose::CameraIntrinsics& K) {
@@ -293,6 +297,9 @@ std::vector<cv::Point2f> PureM1ArmorDetector::project_armor_corners(const Eigen:
 std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
                                                    const tav_pose::CameraIntrinsics* active_K,
                                                    BridgeDetectionStats* stats_out) {
+    const std::vector<ExternalPosePrior> ext_priors = std::move(external_priors_);
+    external_priors_.clear();
+
     std::list<SolvedArmor> out;
     if (raw_bgr.empty()) return out;
 
@@ -370,6 +377,7 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
                 stats_out->raw_yolo_count = 1;
                 stats_out->m1_accepted_count = 1;
                 stats_out->m1_rejected_count = 0;
+                stats_out->m1_prior_used_count = 1;
                 stats_out->det_ms = 0.0;
                 stats_out->m1_ms = m1_trk.solve_ms;
             }
@@ -385,21 +393,88 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
     }
     const auto t_det = std::chrono::steady_clock::now();
 
+    std::vector<tav_pose::PosePrior> matched_priors(dets.size());
+    int prior_used_count = 0;
+    if (m1_prior_enable_) {
+        for (size_t i = 0; i < dets.size(); ++i) {
+            const auto& d = dets[i];
+            const float bcx = d.box.x + 0.5f * d.box.width;
+            const float bcy = d.box.y + 0.5f * d.box.height;
+            const float bscale = std::max(d.box.width, d.box.height);
+
+            auto_aim::ArmorName aname;
+            auto_aim::ArmorType atype;
+            auto_aim::ArmorPriority aprio;
+            map_class_to_armor(d.cls_id, d.cls_name, one_as_big_, aname, atype, aprio);
+
+            // Tier A: IMU-compensated observer-predicted camera pose prior (highest priority)
+            double best_dist = 0.85 * std::max(static_cast<double>(bscale), 16.0) + 24.0;
+            int best_ext = -1;
+            for (size_t j = 0; j < ext_priors.size(); ++j) {
+                const auto& ep = ext_priors[j];
+                if (!ep.pose_prior.valid || ep.armor_name != aname) continue;
+                const double dist = std::hypot(
+                    static_cast<double>(ep.projected_center.x - bcx),
+                    static_cast<double>(ep.projected_center.y - bcy));
+                if (dist < best_dist) {
+                    best_dist = dist;
+                    best_ext = static_cast<int>(j);
+                }
+            }
+            if (best_ext >= 0) {
+                matched_priors[i] = ext_priors[best_ext].pose_prior;
+                matched_priors[i].rot_pen_per_deg = m1_prior_rot_penalty_;
+                matched_priors[i].trans_pen_per_mm = m1_prior_trans_penalty_;
+                matched_priors[i].valid = true;
+                prior_used_count++;
+                continue;
+            }
+
+            // Tier B: Short-horizon previous-frame camera pose cache (handles detecting / multi-target)
+            double best_cache_dist = 0.75 * std::max(static_cast<double>(bscale), 16.0) + 20.0;
+            int best_cache = -1;
+            for (size_t j = 0; j < cached_priors_.size(); ++j) {
+                const auto& cp = cached_priors_[j];
+                if (cp.cls_id != d.cls_id || cp.age > 2) continue;
+                const float s_hi = std::max(bscale, cp.box_scale);
+                const float s_lo = std::max(std::min(bscale, cp.box_scale), 4.0f);
+                if (s_hi / s_lo > 1.6f) continue;
+                const double dist = std::hypot(
+                    static_cast<double>(cp.center.x - bcx),
+                    static_cast<double>(cp.center.y - bcy));
+                if (dist < best_cache_dist) {
+                    best_cache_dist = dist;
+                    best_cache = static_cast<int>(j);
+                }
+            }
+            if (best_cache >= 0) {
+                matched_priors[i].rvec = cached_priors_[best_cache].rvec;
+                matched_priors[i].tvec = cached_priors_[best_cache].tvec;
+                matched_priors[i].rot_pen_per_deg = m1_prior_rot_penalty_;
+                matched_priors[i].trans_pen_per_mm = m1_prior_trans_penalty_;
+                matched_priors[i].valid = true;
+                prior_used_count++;
+            }
+        }
+    }
+
     std::vector<tav_pose::PoseResult> poses(dets.size());
     const auto t_m1_0 = std::chrono::steady_clock::now();
     if (dets.size() == 1) {
         const auto& d = dets[0];
         if (d.cls_id >= 0 && d.cls_id < static_cast<int>(templates_.size())) {
+            const tav_pose::PosePrior* p_ptr = matched_priors[0].valid ? &matched_priors[0] : nullptr;
             poses[0] = tav_pose::SparseEdgePoseSolver::solve_cold_start_hybrid(
-                gray, d.box, templates_[d.cls_id], K_last_, corner_prior_.get(), 14, fast_1d_);
+                gray, d.box, templates_[d.cls_id], K_last_, corner_prior_.get(), 14, fast_1d_, p_ptr);
         }
     } else if (dets.size() > 1) {
         cv::parallel_for_(cv::Range(0, static_cast<int>(dets.size())), [&](const cv::Range& range) {
             for (int i = range.start; i < range.end; ++i) {
                 const auto& d = dets[i];
                 if (d.cls_id >= 0 && d.cls_id < static_cast<int>(templates_.size())) {
+                    const tav_pose::PosePrior* p_ptr = matched_priors[i].valid ? &matched_priors[i] : nullptr;
                     poses[i] = tav_pose::SparseEdgePoseSolver::solve_cold_start_hybrid(
-                        gray, d.box, templates_[d.cls_id], K_last_, corner_prior_.get(), 14, fast_1d_);
+                        gray, d.box, templates_[d.cls_id], K_last_, corner_prior_.get(), 14, fast_1d_, p_ptr);
                 }
             }
         });
@@ -409,6 +484,8 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
     const Eigen::Matrix3d R_armor_to_m1 = make_R_armor_to_m1();
     int accepted = 0;
     int rejected = 0;
+    std::vector<CachedPosePrior> next_cache;
+    next_cache.reserve(dets.size() + cached_priors_.size());
 
     for (size_t i = 0; i < dets.size(); ++i) {
         const auto& det = dets[i];
@@ -416,12 +493,22 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
 
         const bool gate_pass = m1.valid &&
                                (!m1_gate_enable_ ||
-                                (m1.edge_frac >= m1_min_edge_frac_ && m1.edge_med_px <= m1_max_edge_med_px_));
+                                (m1.edge_frac >= m1_min_edge_frac_ &&
+                                 m1.edge_med_px <= m1_max_edge_med_px_ &&
+                                 m1.phot_contrast >= m1_min_phot_contrast_));
         if (!gate_pass) {
             rejected++;
             continue;
         }
         accepted++;
+
+        next_cache.push_back(CachedPosePrior{
+            det.cls_id,
+            cv::Point2f(det.box.x + 0.5f * det.box.width, det.box.y + 0.5f * det.box.height),
+            std::max(det.box.width, det.box.height),
+            m1.rvec,
+            m1.tvec,
+            0});
 
         cv::Mat rmat_m1_cv;
         cv::Rodrigues(m1.rvec, rmat_m1_cv);
@@ -454,6 +541,25 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
         out.push_back(SolvedArmor{armor, m1, xyz_cam_m, R_armor2cam, true});
     }
 
+    // Retain non-overlapping short-horizon cached priors for up to 2 missed frames
+    for (auto cp : cached_priors_) {
+        cp.age += 1;
+        if (cp.age > 2) continue;
+        bool replaced = false;
+        for (const auto& nc : next_cache) {
+            if (nc.cls_id == cp.cls_id &&
+                std::hypot(nc.center.x - cp.center.x, nc.center.y - cp.center.y) <
+                    0.5f * std::max(nc.box_scale, 16.0f) + 12.0f) {
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced && next_cache.size() < 8) {
+            next_cache.push_back(cp);
+        }
+    }
+    cached_priors_.swap(next_cache);
+
     if (use_tracking_ && dets.size() == 1 && out.size() == 1) {
         has_prev_track_ = true;
         prev_cls_id_ = dets[0].cls_id;
@@ -467,6 +573,7 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
         stats_out->raw_yolo_count = static_cast<int>(dets.size());
         stats_out->m1_accepted_count = accepted;
         stats_out->m1_rejected_count = rejected;
+        stats_out->m1_prior_used_count = prior_used_count;
         stats_out->det_ms = std::chrono::duration<double, std::milli>(t_det - t0).count();
         stats_out->m1_ms = std::chrono::duration<double, std::milli>(t_m1_1 - t_m1_0).count();
     }

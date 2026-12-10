@@ -324,6 +324,10 @@ int main(int argc, char* argv[]) {
         }
         solver.set_R_gimbal2world(q);
 
+        if (detector.prior_enabled()) {
+            detector.set_external_priors(tracker.predict_camera_priors(timestamp, active_K_ptr));
+        }
+
         sp_new::BridgeDetectionStats st;
         auto armors = detector.detect(proc_frame, active_K_ptr, &st);
         const cv::Mat& vis_base = detector.undistorted_last().empty() ? proc_frame : detector.undistorted_last();
@@ -379,9 +383,9 @@ int main(int argc, char* argv[]) {
             const double log_dy = (serial.is_open() && txs.tx_active) ? txs.cmd_dyaw_deg : tx_dyaw_deg;
             const double log_dp = (serial.is_open() && txs.tx_active) ? txs.cmd_dpitch_deg : tx_dpitch_deg;
             tools::logger()->info(
-                "[f={}] trk={} det={:.1f}ms m1={:.1f}ms loop={:.1f}ms raw={} acc={} rej={} nis={:.2f} | TTL {:.0f}Hz TX={}({:+.2f},{:+.2f}) RX={}({:.2f},{:.2f}) pkts={}/{}",
+                "[f={}] trk={} det={:.1f}ms m1={:.1f}ms loop={:.1f}ms raw={} acc={} rej={} pri={} nis={:.2f} | TTL {:.0f}Hz TX={}({:+.2f},{:+.2f}) RX={}({:.2f},{:.2f}) pkts={}/{}",
                 frame_idx, tracker.state(), st.det_ms, st.m1_ms, loop_ms,
-                st.raw_yolo_count, st.m1_accepted_count, st.m1_rejected_count,
+                st.raw_yolo_count, st.m1_accepted_count, st.m1_rejected_count, st.m1_prior_used_count,
                 targets.empty() ? 0.0 : targets.front().ekf().data.at("nis"),
                 txs.tx_hz, (txs.tx_active || tx_valid) ? "ON" : "NO", log_dy, log_dp,
                 fb.valid ? "ON" : "NO", fb.yaw_deg, fb.pitch_deg,

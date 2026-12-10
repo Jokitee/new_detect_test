@@ -961,11 +961,50 @@ std::vector<cv::Point2d> SparseEdgePoseSolver::project_points(const CharTemplate
     return out;
 }
 
+static bool validate_pose_prior_for_box(const PosePrior* prior,
+                                        const cv::Rect2f& box,
+                                        const CameraIntrinsics& K,
+                                        cv::Matx33d& R_out,
+                                        cv::Vec3d& t_out) {
+    if (!prior || !prior->valid) return false;
+    if (!std::isfinite(prior->rvec[0]) || !std::isfinite(prior->rvec[1]) || !std::isfinite(prior->rvec[2]) ||
+        !std::isfinite(prior->tvec[0]) || !std::isfinite(prior->tvec[1]) || !std::isfinite(prior->tvec[2])) {
+        return false;
+    }
+    if (prior->tvec[2] < 80.0 || prior->tvec[2] > 20000.0) return false;
+    const cv::Matx33d R = exp_so3(prior->rvec[0], prior->rvec[1], prior->rvec[2]);
+    if (!is_finite_pose(R, prior->tvec)) return false;
+
+    const double u_p = K.fx * (prior->tvec[0] / prior->tvec[2]) + K.cx;
+    const double v_p = K.fy * (prior->tvec[1] / prior->tvec[2]) + K.cy;
+    const double box_cx = static_cast<double>(box.x) + 0.5 * static_cast<double>(box.width);
+    const double box_cy = static_cast<double>(box.y) + 0.5 * static_cast<double>(box.height);
+    const double box_scale = std::max(static_cast<double>(box.width), static_cast<double>(box.height));
+    const double dist_px = std::hypot(u_p - box_cx, v_p - box_cy);
+    if (dist_px > 0.85 * std::max(box_scale, 16.0) + 20.0) return false;
+
+    R_out = R;
+    t_out = prior->tvec;
+    return true;
+}
+
+static double prior_continuity_penalty(const cv::Matx33d& R,
+                                       const cv::Vec3d& t,
+                                       const cv::Matx33d& R_prior,
+                                       const cv::Vec3d& t_prior,
+                                       const PosePrior& prior) {
+    const double r_deg = std::min(rot_err_deg(R, R_prior), 45.0);
+    const double dt_mm = std::min(cv::norm(t - t_prior), 400.0);
+    return std::max(0.0, prior.rot_pen_per_deg) * r_deg +
+           std::max(0.0, prior.trans_pen_per_mm) * dt_mm;
+}
+
 PoseResult SparseEdgePoseSolver::solve_cold_start(const cv::Mat& gray,
                                                   const cv::Rect2f& box,
                                                   const CharTemplate& tpl,
                                                   const CameraIntrinsics& K,
-                                                  int margin) {
+                                                  int margin,
+                                                  const PosePrior* pose_prior) {
     const auto t_start = std::chrono::steady_clock::now();
     PoseResult res;
     if (gray.empty() || tpl.points.empty()) return res;
@@ -1228,9 +1267,14 @@ PoseResult SparseEdgePoseSolver::solve_cold_start(const cv::Mat& gray,
         if (edge_cands.size() >= 4) break;
     }
 
-    // Stage B: 1D Edge IRLS on top <=4 distinct Chamfer basins; early exit once both yaw signs covered + locked
+    cv::Matx33d R_prior = cv::Matx33d::eye();
+    cv::Vec3d t_prior(0.0, 0.0, 0.0);
+    const bool has_prior = validate_pose_prior_for_box(pose_prior, box, K, R_prior, t_prior);
+
+    // Stage B: 1D Edge IRLS on top <=4 distinct Chamfer basins (+ optional temporal prior);
+    // early exit once both yaw signs covered + locked
     std::vector<RefinedCand> refined;
-    refined.reserve(edge_cands.size());
+    refined.reserve(edge_cands.size() + (has_prior ? 1 : 0));
     bool high_conf_lock = false;
     bool best_pos_yaw = false;
     bool best_neg_yaw = false;
@@ -1243,13 +1287,37 @@ PoseResult SparseEdgePoseSolver::solve_cold_start(const cv::Mat& gray,
         if (!std::isfinite(med) || !is_finite_pose(R, t)) continue;
         const double phot = boundary_phot_contrast(gs, tpl, R, t, Kc, ws);
         if (!std::isfinite(phot)) continue;
-        const double sc = phot * (frac * frac) - 2.0 * std::max(med - 0.5, 0.0);
+        double sc = phot * (frac * frac) - 2.0 * std::max(med - 0.5, 0.0);
+        if (has_prior) {
+            sc -= prior_continuity_penalty(R, t, R_prior, t_prior, *pose_prior);
+        }
         refined.push_back({R, t, sc, phot, med, frac});
         const double yaw = mat_yaw_deg(R);
         if (yaw >= -3.0) best_pos_yaw = true;
         if (yaw <= 3.0) best_neg_yaw = true;
         if (frac >= 0.80 && med <= 0.45 && phot > 8.0) {
             high_conf_lock = true;
+        }
+    }
+    if (has_prior) {
+        cv::Matx33d R = R_prior;
+        cv::Vec3d t = t_prior;
+        double med = 0.0, frac = 0.0;
+        refine_edges_lie(gs, R, t, tpl, Kc, radii, ws, r_mm, med, frac, 1.5);
+        if (std::isfinite(med) && is_finite_pose(R, t) && t[2] > 50.0) {
+            const double phot = boundary_phot_contrast(gs, tpl, R, t, Kc, ws);
+            if (std::isfinite(phot)) {
+                const double pu = K.fx * (t[0] / t[2]) + K.cx;
+                const double pv = K.fy * (t[1] / t[2]) + K.cy;
+                const double bcx = bx0 + 0.5 * bw;
+                const double bcy = by0 + 0.5 * bh;
+                if (std::hypot(pu - bcx, pv - bcy) <= 0.75 * std::max(bw, bh) + 12.0) {
+                    const double sc = phot * (frac * frac)
+                                    - 2.0 * std::max(med - 0.5, 0.0)
+                                    - prior_continuity_penalty(R, t, R_prior, t_prior, *pose_prior);
+                    refined.push_back({R, t, sc, phot, med, frac});
+                }
+            }
         }
     }
     if (refined.empty()) return res;
@@ -1351,9 +1419,12 @@ bool RoiCornerPrior::predict(const cv::Mat& gray_u8,
     const int interp = (S > static_cast<double>(kRoiSz)) ? cv::INTER_AREA : cv::INTER_LINEAR;
     cv::warpAffine(gray1, patch_u8, M, cv::Size(kRoiSz, kRoiSz), interp, cv::BORDER_REPLICATE);
 
-    const int ix0 = std::clamp(static_cast<int>(std::floor((box.x - x0) * kRoiSz / S)), 0, kRoiSz - 2);
+    // Gentle 6% horizontal inset when sampling [p05, p95] contrast quantiles so slightly oversized
+    // IFL-Net boxes grazing flanking bright LED lightbars do not inflate p95 and wash out digit contrast.
+    const double inset_x = (box.width >= 14.0f) ? (0.06 * static_cast<double>(box.width)) : 0.0;
+    const int ix0 = std::clamp(static_cast<int>(std::floor((box.x + inset_x - x0) * kRoiSz / S)), 0, kRoiSz - 2);
     const int iy0 = std::clamp(static_cast<int>(std::floor((box.y - y0) * kRoiSz / S)), 0, kRoiSz - 2);
-    const int ix1 = std::clamp(static_cast<int>(std::ceil((box.x + box.width - x0) * kRoiSz / S)), ix0 + 2, kRoiSz);
+    const int ix1 = std::clamp(static_cast<int>(std::ceil((box.x + box.width - inset_x - x0) * kRoiSz / S)), ix0 + 2, kRoiSz);
     const int iy1 = std::clamp(static_cast<int>(std::ceil((box.y + box.height - y0) * kRoiSz / S)), iy0 + 2, kRoiSz);
 
     std::vector<float> core_vals;
@@ -1406,9 +1477,10 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
                                                          const CameraIntrinsics& K,
                                                          const RoiCornerPrior* corner_prior,
                                                          int margin,
-                                                         bool sparse_1d_raw) {
+                                                         bool sparse_1d_raw,
+                                                         const PosePrior* pose_prior) {
     if (!corner_prior || corner_prior->empty()) {
-        return solve_cold_start(gray, box, tpl, K, margin);
+        return solve_cold_start(gray, box, tpl, K, margin, pose_prior);
     }
     using Clock = std::chrono::steady_clock;
     auto ms_between = [](Clock::time_point a, Clock::time_point b) {
@@ -1420,7 +1492,7 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
 
     const cv::Mat gray1 = ensure_gray_u8(gray);
     auto fallback = [&]() {
-        PoseResult fb = solve_cold_start(gray1, box, tpl, K, margin);
+        PoseResult fb = solve_cold_start(gray1, box, tpl, K, margin, pose_prior);
         if (fb.valid) {
             fb.used_fallback = true;
             fb.timing = res.timing;
@@ -1429,13 +1501,9 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
         return fb;
     };
 
-    std::array<cv::Point2d, 4> p4{};
-    if (!corner_prior->predict(gray1, box, tpl.cls_id, p4)) {
-        res.timing.corner_ms = ms_between(t_start, Clock::now());
-        return fallback();
-    }
-    const auto t_corner = Clock::now();
-    res.timing.corner_ms = ms_between(t_start, t_corner);
+    cv::Matx33d R_prior = cv::Matx33d::eye();
+    cv::Vec3d t_prior(0.0, 0.0, 0.0);
+    const bool has_prior = validate_pose_prior_for_box(pose_prior, box, K, R_prior, t_prior);
 
     const double hw = 0.5 * tpl.width_mm;
     const double hh = 0.5 * tpl.height_mm;
@@ -1445,17 +1513,29 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
         cv::Point3d( hw,  hh, 0.0),
         cv::Point3d(-hw,  hh, 0.0),
     };
-    const std::vector<cv::Point2d> img4(p4.begin(), p4.end());
-    const cv::Mat K_mat = (cv::Mat_<double>(3, 3) <<
-        K.fx, 0.0, K.cx,
-        0.0, K.fy, K.cy,
-        0.0, 0.0, 1.0);
+
+    std::array<cv::Point2d, 4> p4{};
+    const bool has_corners = corner_prior->predict(gray1, box, tpl.cls_id, p4);
+    const auto t_corner = Clock::now();
+    res.timing.corner_ms = ms_between(t_start, t_corner);
+    if (!has_corners && !has_prior) {
+        return fallback();
+    }
+
     std::vector<cv::Mat> rvecs, tvecs;
-    const int n_sol = cv::solvePnPGeneric(
-        rect3, img4, K_mat, cv::noArray(), rvecs, tvecs, false, cv::SOLVEPNP_IPPE);
+    int n_sol = 0;
+    if (has_corners) {
+        const std::vector<cv::Point2d> img4(p4.begin(), p4.end());
+        const cv::Mat K_mat = (cv::Mat_<double>(3, 3) <<
+            K.fx, 0.0, K.cx,
+            0.0, K.fy, K.cy,
+            0.0, 0.0, 1.0);
+        n_sol = cv::solvePnPGeneric(
+            rect3, img4, K_mat, cv::noArray(), rvecs, tvecs, false, cv::SOLVEPNP_IPPE);
+    }
     const auto t_ippe = Clock::now();
     res.timing.ippe_ms = ms_between(t_corner, t_ippe);
-    if (n_sol <= 0 || rvecs.empty() || tvecs.empty()) {
+    if ((n_sol <= 0 || rvecs.empty() || tvecs.empty()) && !has_prior) {
         return fallback();
     }
 
@@ -1465,7 +1545,10 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
     const double by0 = box.y;
     const double bx1 = box.x + box.width;
     const double by1 = box.y + box.height;
+    const double bw = std::max(bx1 - bx0, 4.0);
     const double bh = std::max(by1 - by0, 4.0);
+    const double box_cx = bx0 + 0.5 * bw;
+    const double box_cy = by0 + 0.5 * bh;
 
     cv::Mat gs;
     EdgeImgSource edge_src;
@@ -1490,11 +1573,26 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
         }
     } else {
         double min_px = bx0, max_px = bx1, min_py = by0, max_py = by1;
-        for (const auto& pt : p4) {
-            min_px = std::min(min_px, pt.x);
-            max_px = std::max(max_px, pt.x);
-            min_py = std::min(min_py, pt.y);
-            max_py = std::max(max_py, pt.y);
+        if (has_corners) {
+            for (const auto& pt : p4) {
+                min_px = std::min(min_px, pt.x);
+                max_px = std::max(max_px, pt.x);
+                min_py = std::min(min_py, pt.y);
+                max_py = std::max(max_py, pt.y);
+            }
+        }
+        if (has_prior) {
+            for (int k = 0; k < 4; ++k) {
+                const double X = R_prior(0, 0) * rect3[k].x + R_prior(0, 1) * rect3[k].y + t_prior[0];
+                const double Y = R_prior(1, 0) * rect3[k].x + R_prior(1, 1) * rect3[k].y + t_prior[1];
+                const double Z = std::max(R_prior(2, 0) * rect3[k].x + R_prior(2, 1) * rect3[k].y + t_prior[2], 1e-6);
+                const double px = K.fx * (X / Z) + K.cx;
+                const double py = K.fy * (Y / Z) + K.cy;
+                min_px = std::min(min_px, px);
+                max_px = std::max(max_px, px);
+                min_py = std::min(min_py, py);
+                max_py = std::max(max_py, py);
+            }
         }
         const int roi_pad = std::max(margin, 18);
         const int x0 = std::max(0, static_cast<int>(std::floor(min_px)) - roi_pad);
@@ -1536,8 +1634,34 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
     SolverWorkspace ws;
     ws.reserve(tpl.points.size());
 
+    // When temporal prior is active, soften noisy RoiCornerPrior corner weight (60 -> 25) so
+    // frame-to-frame corner jitter cannot override 64-point edge alignment + temporal continuity.
+    const double corner_rep_w = has_prior ? 25.0 : 60.0;
+    auto score_candidate = [&](const cv::Matx33d& R, const cv::Vec3d& t,
+                               double phot, double med, double frac) -> double {
+        double c_rep = 0.0;
+        if (has_corners) {
+            for (int k = 0; k < 4; ++k) {
+                const double X = R(0, 0) * rect3[k].x + R(0, 1) * rect3[k].y + t[0];
+                const double Y = R(1, 0) * rect3[k].x + R(1, 1) * rect3[k].y + t[1];
+                const double Z = std::max(R(2, 0) * rect3[k].x + R(2, 1) * rect3[k].y + t[2], 1e-6);
+                const double px = Kc.fx * (X / Z) + Kc.cx;
+                const double py = Kc.fy * (Y / Z) + Kc.cy;
+                c_rep += std::hypot(px - pts_ref[k].x, py - pts_ref[k].y);
+            }
+            c_rep *= 0.25;
+        }
+        double sc = phot * (frac * frac)
+                  - 2.0 * std::max(med - 0.5, 0.0)
+                  - corner_rep_w * (c_rep / std::max(bh, 20.0));
+        if (has_prior) {
+            sc -= prior_continuity_penalty(R, t, R_prior, t_prior, *pose_prior);
+        }
+        return sc;
+    };
+
     std::vector<RefinedCand> refined;
-    refined.reserve(2);
+    refined.reserve(3);
     const int n_try = std::min(n_sol, 2);
     for (int si = 0; si < n_try; ++si) {
         cv::Mat rm = rvecs[si].isContinuous() ? rvecs[si] : rvecs[si].clone();
@@ -1556,21 +1680,26 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
         refine_edges_lie_adaptive(edge_src, R, t, tpl, Kc, edge_steps, r0, ws, r_mm, med, frac, phot, eval_rad);
         if (!std::isfinite(med) || !std::isfinite(phot) || !is_finite_pose(R, t)) continue;
 
-        double c_rep = 0.0;
-        for (int k = 0; k < 4; ++k) {
-            const double X = R(0, 0) * rect3[k].x + R(0, 1) * rect3[k].y + t[0];
-            const double Y = R(1, 0) * rect3[k].x + R(1, 1) * rect3[k].y + t[1];
-            const double Z = std::max(R(2, 0) * rect3[k].x + R(2, 1) * rect3[k].y + t[2], 1e-6);
-            const double px = Kc.fx * (X / Z) + Kc.cx;
-            const double py = Kc.fy * (Y / Z) + Kc.cy;
-            c_rep += std::hypot(px - pts_ref[k].x, py - pts_ref[k].y);
-        }
-        c_rep *= 0.25;
-
-        const double sc = phot * (frac * frac)
-                        - 2.0 * std::max(med - 0.5, 0.0)
-                        - 60.0 * (c_rep / std::max(bh, 20.0));
+        const double sc = score_candidate(R, t, phot, med, frac);
         refined.push_back({R, t, sc, phot, med, frac});
+    }
+
+    // Seed an additional Lie-edge refinement directly from the temporal prior so IFL-Net box /
+    // corner-net jitter cannot disturb an already-locked pose, while still verifying box proximity.
+    if (has_prior) {
+        cv::Matx33d R = R_prior;
+        cv::Vec3d t = t_prior;
+        double med = 0.0, frac = 0.0, phot = 0.0;
+        const int prior_steps = std::max(edge_steps, 2);
+        refine_edges_lie_adaptive(edge_src, R, t, tpl, Kc, prior_steps, r0, ws, r_mm, med, frac, phot, eval_rad);
+        if (std::isfinite(med) && std::isfinite(phot) && is_finite_pose(R, t) && t[2] > 50.0) {
+            const double pu = K.fx * (t[0] / t[2]) + K.cx;
+            const double pv = K.fy * (t[1] / t[2]) + K.cy;
+            if (std::hypot(pu - box_cx, pv - box_cy) <= 0.75 * std::max(bw, bh) + 12.0) {
+                const double sc = score_candidate(R, t, phot, med, frac);
+                refined.push_back({R, t, sc, phot, med, frac});
+            }
+        }
     }
     const auto t_edge = Clock::now();
     res.timing.edge_ms = ms_between(t_prep, t_edge);

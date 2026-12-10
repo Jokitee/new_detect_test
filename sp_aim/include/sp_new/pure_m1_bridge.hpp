@@ -28,8 +28,17 @@ struct BridgeDetectionStats {
     int raw_yolo_count = 0;
     int m1_accepted_count = 0;
     int m1_rejected_count = 0;
+    int m1_prior_used_count = 0;
     double det_ms = 0.0;
     double m1_ms = 0.0;
+};
+
+/// Camera-frame temporal pose prior projected from the observer (EKF / G5 IMM-UKF)
+/// back into Pure-M1 template coordinates for the current frame's IMU attitude.
+struct ExternalPosePrior {
+    auto_aim::ArmorName armor_name = auto_aim::ArmorName::not_armor;
+    cv::Point2f projected_center{0.0f, 0.0f};
+    tav_pose::PosePrior pose_prior;
 };
 
 /// Detector replacement using TAV IFL-Net V2-Slim (cv::dnn) + Pure-M1 6DoF sparse edge solver.
@@ -53,7 +62,19 @@ public:
 
     bool tracking_enabled() const { return use_tracking_; }
     void set_tracking_enabled(bool en) { use_tracking_ = en; }
-    void reset_tracking() { has_prev_track_ = false; }
+    void reset_tracking() {
+        has_prev_track_ = false;
+        cached_priors_.clear();
+        external_priors_.clear();
+    }
+
+    /// Supply observer-predicted camera-frame priors for the upcoming `detect()` call.
+    /// Automatically consumed/cleared on each `detect()` call.
+    void set_external_priors(std::vector<ExternalPosePrior> priors) {
+        external_priors_ = std::move(priors);
+    }
+    bool prior_enabled() const { return m1_prior_enable_; }
+    void set_prior_enabled(bool en) { m1_prior_enable_ = en; }
 
 private:
     bool debug_ = false;
@@ -61,6 +82,10 @@ private:
     bool m1_gate_enable_ = true;
     double m1_min_edge_frac_ = 0.22;
     double m1_max_edge_med_px_ = 2.50;
+    double m1_min_phot_contrast_ = 0.0;
+    bool m1_prior_enable_ = true;
+    double m1_prior_rot_penalty_ = 0.35;
+    double m1_prior_trans_penalty_ = 0.015;
     bool use_tracking_ = false;
     bool fast_1d_ = true;
     int redetect_every_ = 15;
@@ -89,6 +114,17 @@ private:
     cv::Vec3d prev_rvec_{0.0, 0.0, 0.0};
     cv::Vec3d prev_tvec_{0.0, 0.0, 0.0};
     int frames_since_redetect_ = 0;
+
+    struct CachedPosePrior {
+        int cls_id = -1;
+        cv::Point2f center{0.0f, 0.0f};
+        float box_scale = 0.0f;
+        cv::Vec3d rvec{0.0, 0.0, 0.0};
+        cv::Vec3d tvec{0.0, 0.0, 0.0};
+        int age = 0;
+    };
+    std::vector<ExternalPosePrior> external_priors_;
+    std::vector<CachedPosePrior> cached_priors_;
 
     void ensure_undistort_maps(const cv::Size& sz, const tav_pose::CameraIntrinsics& K);
     auto_aim::Color infer_lightbar_color(const cv::Mat& bgr, const cv::Rect2f& box) const;

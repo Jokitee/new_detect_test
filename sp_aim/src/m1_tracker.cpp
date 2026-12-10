@@ -148,6 +148,69 @@ std::vector<cv::Point2f> PureM1Solver::reproject_armor(const Eigen::Vector3d& xy
     return img_pts;
 }
 
+bool PureM1Solver::world_armor_to_m1_camera_pose(const Eigen::Vector3d& xyz_in_world,
+                                                 double yaw,
+                                                 auto_aim::ArmorName name,
+                                                 cv::Vec3d& rvec_out,
+                                                 cv::Vec3d& tvec_mm_out,
+                                                 cv::Point2f& proj_center_out,
+                                                 const tav_pose::CameraIntrinsics* active_K) const {
+    if (!xyz_in_world.allFinite() || !std::isfinite(yaw)) return false;
+
+    const double sin_yaw = std::sin(yaw);
+    const double cos_yaw = std::cos(yaw);
+    const double pitch = (name == auto_aim::ArmorName::outpost) ? -15.0 * CV_PI / 180.0 : 15.0 * CV_PI / 180.0;
+    const double sin_pitch = std::sin(pitch);
+    const double cos_pitch = std::cos(pitch);
+
+    Eigen::Matrix3d R_armor2world;
+    R_armor2world << cos_yaw * cos_pitch, -sin_yaw, cos_yaw * sin_pitch,
+                     sin_yaw * cos_pitch,  cos_yaw, sin_yaw * sin_pitch,
+                     -sin_pitch,           0.0,     cos_pitch;
+
+    const Eigen::Matrix3d R_armor2cam =
+        (R_camera2gimbal_.transpose() * R_gimbal2world_.transpose() * R_armor2world).eval();
+    const Eigen::Vector3d t_cam_m =
+        (R_camera2gimbal_.transpose() * (R_gimbal2world_.transpose() * xyz_in_world - t_camera2gimbal_)).eval();
+    if (!t_cam_m.allFinite() || t_cam_m[2] < 0.12 || t_cam_m[2] > 20.0) return false;
+
+    // Exact inverse of PureM1ArmorDetector's make_R_armor_to_m1():
+    //   R_armor2cam = R_m1_to_cam * R_armor_to_m1  =>  R_m1_to_cam = R_armor2cam * R_armor_to_m1^T
+    Eigen::Matrix3d R_armor_to_m1;
+    R_armor_to_m1 << 0.0, -1.0,  0.0,
+                     0.0,  0.0, -1.0,
+                     1.0,  0.0,  0.0;
+    const Eigen::Matrix3d R_m1_to_cam = (R_armor2cam * R_armor_to_m1.transpose()).eval();
+    if (!R_m1_to_cam.allFinite()) return false;
+
+    // Only emit front-facing plates: +Z_m1 points inward into the armor plate (aligned with +Z_cam when facing camera).
+    const double facing = t_cam_m.normalized().dot(R_m1_to_cam.col(2));
+    if (facing < 0.15) return false;
+
+    cv::Mat R_cv;
+    cv::eigen2cv(R_m1_to_cam, R_cv);
+    cv::Rodrigues(R_cv, rvec_out);
+    tvec_mm_out = cv::Vec3d(t_cam_m[0] * 1000.0, t_cam_m[1] * 1000.0, t_cam_m[2] * 1000.0);
+
+    if (undistorted_input_ || (active_K && active_K->fx > 1.0 && active_K->fy > 1.0)) {
+        const double fx = (active_K && active_K->fx > 1.0) ? active_K->fx : cam_matrix_.at<double>(0, 0);
+        const double fy = (active_K && active_K->fy > 1.0) ? active_K->fy : cam_matrix_.at<double>(1, 1);
+        const double cx = (active_K && active_K->fx > 1.0) ? active_K->cx : cam_matrix_.at<double>(0, 2);
+        const double cy = (active_K && active_K->fy > 1.0) ? active_K->cy : cam_matrix_.at<double>(1, 2);
+        proj_center_out = cv::Point2f(
+            static_cast<float>(fx * (t_cam_m[0] / t_cam_m[2]) + cx),
+            static_cast<float>(fy * (t_cam_m[1] / t_cam_m[2]) + cy));
+    } else {
+        const std::vector<cv::Point3f> origin_pt = {{0.0f, 0.0f, 0.0f}};
+        const cv::Vec3d t_m_cv(t_cam_m[0], t_cam_m[1], t_cam_m[2]);
+        std::vector<cv::Point2f> proj;
+        cv::projectPoints(origin_pt, rvec_out, t_m_cv, cam_matrix_, dist_coeffs_, proj);
+        if (proj.empty()) return false;
+        proj_center_out = proj[0];
+    }
+    return std::isfinite(proj_center_out.x) && std::isfinite(proj_center_out.y);
+}
+
 PureM1Tracker::PureM1Tracker(const std::string& config_path, PureM1Solver& solver)
     : solver_(solver), last_timestamp_(std::chrono::steady_clock::now()) {
     const YAML::Node yaml = YAML::LoadFile(config_path);
@@ -215,6 +278,46 @@ std::list<auto_aim::Target> PureM1Tracker::track(std::list<SolvedArmor>& armors,
 
     if (state_ == "lost") return {};
     return {target_};
+}
+
+std::vector<ExternalPosePrior> PureM1Tracker::predict_camera_priors(
+    std::chrono::steady_clock::time_point t,
+    const tav_pose::CameraIntrinsics* active_K) const {
+    std::vector<ExternalPosePrior> priors;
+    if ((state_ != "tracking" && state_ != "temp_lost") || !target_.isinit || target_.diverged()) {
+        return priors;
+    }
+    const double dt = tools::delta_time(t, last_timestamp_);
+    if (dt < -0.02 || dt > 0.12) {
+        return priors;
+    }
+
+    auto_aim::Target pred = target_;
+    if (dt > 1e-4) {
+        pred.predict(t);
+    }
+    if (pred.diverged()) return priors;
+
+    const auto xyza_list = pred.armor_xyza_list();
+    priors.reserve(xyza_list.size());
+    for (const auto& xyza : xyza_list) {
+        const Eigen::Vector3d xyz_w = xyza.head<3>();
+        const double yaw_w = xyza[3];
+        cv::Vec3d rvec, tvec_mm;
+        cv::Point2f proj_c;
+        if (!solver_.world_armor_to_m1_camera_pose(
+                xyz_w, yaw_w, pred.name, rvec, tvec_mm, proj_c, active_K)) {
+            continue;
+        }
+        ExternalPosePrior ep;
+        ep.armor_name = pred.name;
+        ep.projected_center = proj_c;
+        ep.pose_prior.rvec = rvec;
+        ep.pose_prior.tvec = tvec_mm;
+        ep.pose_prior.valid = true;
+        priors.push_back(ep);
+    }
+    return priors;
 }
 
 void PureM1Tracker::state_machine(bool found) {

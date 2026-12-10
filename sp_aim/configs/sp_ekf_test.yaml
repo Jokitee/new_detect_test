@@ -18,10 +18,14 @@ ifl_gpu_mode: "auto"                # "auto" | "on" | "off" (自动检测CUDA/Op
 ifl_use_undistort: true
 ifl_one_as_big: true
 
-# 3. Pure-M1 几何防误检门控与 EKF Yaw 对接开关
+# 3. Pure-M1 几何防误检门控、时序位姿先验与 EKF Yaw 对接开关
 m1_gate_enable: true
-m1_min_edge_frac: 0.22
-m1_max_edge_med_px: 2.50
+m1_min_edge_frac: 0.28              # 轮廓命中率下限（黑白无灯条静靶可降回 0.22，实车强误检建议 0.32~0.38）
+m1_max_edge_med_px: 2.00            # 1D法向中位残差上限 px（实车建议 1.6~2.0）
+m1_min_phot_contrast: 4.0           # 轮廓内外灰度对比度门控（过滤纯黑/弱纹理背景误检；低对比度测试可设为 0.0）
+m1_prior_enable: true               # 开启 Layer-2 时序位姿先验：观测器IMU补偿预测 + 短时帧间缓存 + Dual-IPPE 镜像消歧
+m1_prior_rot_penalty: 0.35          # 先验姿态连续性惩罚系数 (score/deg, 上限45deg)，消除±yaw镜像翻转与帧间抖动
+m1_prior_trans_penalty: 0.015       # 先验平移连续性惩罚系数 (score/mm, 上限400mm)
 m1_track: false
 m1_fast_1d: true                    # true(默认)=跳过整块ROI浮点/高斯模糊，改用1D法向采样+5点平滑(O1n_pe)
 m1_redetect_every: 15

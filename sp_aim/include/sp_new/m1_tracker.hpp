@@ -35,6 +35,17 @@ public:
                                              auto_aim::ArmorName name,
                                              const tav_pose::CameraIntrinsics* active_K = nullptr) const;
 
+    /// Convert a world-frame armor pose (xyz_world m, yaw_world rad) into Pure-M1 camera-frame
+    /// template pose (rvec rad, tvec mm) + projected image center using the current frame's IMU R_gimbal2world_.
+    /// Returns false if the armor is behind the camera or back-facing (viewing angle > ~81 deg).
+    bool world_armor_to_m1_camera_pose(const Eigen::Vector3d& xyz_in_world,
+                                       double yaw,
+                                       auto_aim::ArmorName name,
+                                       cv::Vec3d& rvec_out,
+                                       cv::Vec3d& tvec_mm_out,
+                                       cv::Point2f& proj_center_out,
+                                       const tav_pose::CameraIntrinsics* active_K = nullptr) const;
+
     bool use_optimize_yaw() const { return use_optimize_yaw_; }
     void set_use_optimize_yaw(bool en) { use_optimize_yaw_ = en; }
 
@@ -65,6 +76,12 @@ public:
                                       const cv::Size& img_size,
                                       bool use_enemy_color = true,
                                       const tav_pose::CameraIntrinsics* active_K = nullptr);
+
+    /// Predict visible armor plates of the currently tracked target to timestamp `t` and project
+    /// them into camera-frame Pure-M1 pose priors (using solver_'s current IMU R_gimbal2world_).
+    std::vector<ExternalPosePrior> predict_camera_priors(
+        std::chrono::steady_clock::time_point t,
+        const tav_pose::CameraIntrinsics* active_K = nullptr) const;
 
 private:
     PureM1Solver& solver_;

@@ -8,6 +8,28 @@
 namespace tav_pose {
 namespace {
 constexpr int kClassOffset = 7680;
+constexpr float kCrossClassIouThresh = 0.55f;
+
+float box_iou_xyxy(float ax0, float ay0, float ax1, float ay1,
+                   float bx0, float by0, float bx1, float by1) {
+    const float ix0 = std::max(ax0, bx0);
+    const float iy0 = std::max(ay0, by0);
+    const float ix1 = std::min(ax1, bx1);
+    const float iy1 = std::min(ay1, by1);
+    const float iw = std::max(0.0f, ix1 - ix0);
+    const float ih = std::max(0.0f, iy1 - iy0);
+    const float inter = iw * ih;
+    if (inter <= 0.0f) return 0.0f;
+    const float area_a = std::max(0.0f, ax1 - ax0) * std::max(0.0f, ay1 - ay0);
+    const float area_b = std::max(0.0f, bx1 - bx0) * std::max(0.0f, by1 - by0);
+    const float uni = area_a + area_b - inter;
+    return (uni > 1e-6f) ? (inter / uni) : 0.0f;
+}
+
+float rect_iou(const cv::Rect2f& a, const cv::Rect2f& b) {
+    return box_iou_xyxy(a.x, a.y, a.x + a.width, a.y + a.height,
+                        b.x, b.y, b.x + b.width, b.y + b.height);
+}
 
 void append_decoded_box(float x0,
                         float y0,
@@ -180,11 +202,48 @@ void YoloDetector::decode_ifl_net(const std::vector<cv::Mat>& outs,
 
                     const float cx = (static_cast<float>(x) + 0.5f) * stride;
                     const float cy = (static_cast<float>(y) + 0.5f) * stride;
-                    const float x0 = (cx - l - static_cast<float>(left)) / scale;
-                    const float y0 = (cy - t - static_cast<float>(top)) / scale;
-                    const float x1 = (cx + r - static_cast<float>(left)) / scale;
-                    const float y1 = (cy + b - static_cast<float>(top)) / scale;
-                    append_decoded_box(x0, y0, x1, y1, sc, c,
+                    const float x0_p = (cx - l - static_cast<float>(left)) / scale;
+                    const float y0_p = (cy - t - static_cast<float>(top)) / scale;
+                    const float x1_p = (cx + r - static_cast<float>(left)) / scale;
+                    const float y1_p = (cy + b - static_cast<float>(top)) / scale;
+
+                    // Unbiased 3x3 local heatmap-weighted box fusion (suppresses stride-grid quantization jitter
+                    // when the target center straddles adjacent anchor cells, while keeping IoU>=0.50 gating).
+                    const float w0 = sc * sc;
+                    float w_sum = w0;
+                    float fx0 = x0_p * w0;
+                    float fy0 = y0_p * w0;
+                    float fx1 = x1_p * w0;
+                    float fy1 = y1_p * w0;
+                    const float nb_min_sc = std::max(0.35f * sc, 0.25f * conf_thresh_);
+                    for (int dy = -1; dy <= 1; ++dy) {
+                        const int ny = y + dy;
+                        if (ny < 0 || ny >= H) continue;
+                        const float* nhrow = hm_c.ptr<float>(ny);
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if (dx == 0 && dy == 0) continue;
+                            const int nx = x + dx;
+                            if (nx < 0 || nx >= W) continue;
+                            const float nsc = nhrow[nx];
+                            if (nsc < nb_min_sc) continue;
+                            const int nidx = ny * W + nx;
+                            const float ncx = (static_cast<float>(nx) + 0.5f) * stride;
+                            const float ncy = (static_cast<float>(ny) + 0.5f) * stride;
+                            const float nx0 = (ncx - rg_ptr[0 * HW + nidx] - static_cast<float>(left)) / scale;
+                            const float ny0 = (ncy - rg_ptr[1 * HW + nidx] - static_cast<float>(top)) / scale;
+                            const float nx1 = (ncx + rg_ptr[2 * HW + nidx] - static_cast<float>(left)) / scale;
+                            const float ny1 = (ncy + rg_ptr[3 * HW + nidx] - static_cast<float>(top)) / scale;
+                            if (box_iou_xyxy(x0_p, y0_p, x1_p, y1_p, nx0, ny0, nx1, ny1) < 0.50f) continue;
+                            const float nw = nsc * nsc;
+                            w_sum += nw;
+                            fx0 += nx0 * nw;
+                            fy0 += ny0 * nw;
+                            fx1 += nx1 * nw;
+                            fy1 += ny1 * nw;
+                        }
+                    }
+                    const float inv_w = 1.0f / std::max(w_sum, 1e-12f);
+                    append_decoded_box(fx0 * inv_w, fy0 * inv_w, fx1 * inv_w, fy1 * inv_w, sc, c,
                                        orig_w, orig_h, 4.0f,
                                        nms_boxes, raw_boxes, scores, class_ids);
                 }
@@ -283,6 +342,27 @@ std::vector<Detection> YoloDetector::detect(const cv::Mat& bgr) const {
     }
     std::sort(detections.begin(), detections.end(),
               [](const Detection& a, const Detection& b) { return a.conf > b.conf; });
+
+    // Class-agnostic cross-class NMS: prevent same armor plate from firing multiple classes
+    // (e.g. '1' vs '3' vs 'sentary') with conflicting physical template widths.
+    if (detections.size() > 1) {
+        std::vector<Detection> filtered;
+        filtered.reserve(detections.size());
+        for (const auto& cand : detections) {
+            bool suppressed = false;
+            for (const auto& kept : filtered) {
+                if (rect_iou(cand.box, kept.box) > kCrossClassIouThresh) {
+                    suppressed = true;
+                    break;
+                }
+            }
+            if (!suppressed) {
+                filtered.push_back(cand);
+            }
+        }
+        detections.swap(filtered);
+    }
+
     if (detections.size() > 32) {
         detections.resize(32);
     }
