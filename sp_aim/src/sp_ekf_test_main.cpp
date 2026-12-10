@@ -40,7 +40,7 @@ const std::string kKeys =
     "{video v          |                           | Offline video file path (.avi/.mp4) }"
     "{imu-txt t        |                           | Optional IMU quaternion log (.txt: t w x y z) }"
     "{out o            |                           | Optional output video path (.avi) }"
-    "{exposure         | 8000.0                    | MindVision camera exposure (us) }"
+    "{exposure         | 10000.0                   | MindVision camera exposure (us) }"
     "{width            | 640                       | Requested camera width (0=full) }"
     "{height           | 480                       | Requested camera height (0=full) }"
     "{no-downsample    | false                     | Disable 448x336 INTER_AREA camera downsample }"

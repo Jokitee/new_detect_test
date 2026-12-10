@@ -33,7 +33,7 @@ public:
 
     static bool sdk_available();
 
-    void open(double exposure_us = 8000.0, int req_width = 640, int req_height = 480);
+    void open(double exposure_us = 10000.0, int req_width = 640, int req_height = 480);
     bool grab(cv::Mat& frame_out, int timeout_ms = 50, MvResolutionInfo* res_out = nullptr);
     void close();
 
@@ -52,7 +52,7 @@ private:
     int grab_err_logs_ = 0;
     bool mono_sensor_ = false;
     bool prefer_low_speed_ = false;
-    double req_exposure_us_ = 8000.0;
+    double req_exposure_us_ = 10000.0;
     int req_width_ = 640;
     int req_height_ = 480;
     std::string dev_sn_;
