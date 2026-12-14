@@ -1,0 +1,101 @@
+# ==============================================================================
+#   文件名：runtime_config.yaml
+#   功  能：算法、火控、串口与调度运行参数
+#   说  明：1 为开启，0 为关闭
+# ==============================================================================
+
+# ==================== 一、系统调度热配置 ====================
+enable_thread_opt: 1            # 线程调度优化开关
+enable_cpu_core_limit: 1        # CPU 核心数限制开关
+max_cpu_cores: 4                # 最大允许核心数
+cpu_core_start_index: 0         # 绑核起始核心号
+enable_gpu_accel: 1             # GPU 硬件加速开关
+enable_gpu_force: 0             # 强制锁定 GPU 开关
+
+
+# ==================== 二、模型与目标检测 ====================
+det_model_path: "assets/ifl_net_v2_448x336.onnx"
+corner_model_path: "assets/roi_corner_v2_64x64.onnx"
+templates_path: "assets/templates.csv"
+
+det_width: 448                  # 检测网络输入宽
+det_height: 336                 # 检测网络输入高
+det_conf_thresh: 0.45           # 检测置信度阈值
+det_nms_thresh: 0.45            # NMS 重叠阈值
+det_use_gray: 1                 # 单通道灰度输入开关
+enemy_color: "red"              # 敌方颜色 red / blue
+color_mode: "auto"              # 颜色模式 auto / force_enemy / red / blue / off
+fallback_to_enemy_color: 1      # 无灯条靶标回退敌方色开关
+one_as_big_armor: 1             # 1号按大装甲板解算开关
+
+
+# ==================== 三、Pure-M1 位姿解算 ====================
+enable_corner_prior: 1          # 虚拟角点混合冷启动开关
+enable_fast_1d_edge: 1          # 1D 稀疏法向快速采样开关
+enable_m1_gate: 1               # 几何防误检门控开关
+m1_min_edge_frac: 0.28          # 轮廓命中率下限
+m1_max_edge_med_px: 2.00        # 1D 法向中位残差上限，单位像素
+m1_min_phot_contrast: 4.0       # 轮廓内外灰度对比度下限
+enable_m1_prior: 1              # 时序位姿先验与镜像消歧开关
+m1_prior_rot_penalty: 0.35      # 旋转连续性惩罚权重
+m1_prior_trans_penalty: 0.015   # 平移连续性惩罚权重
+enable_m1_track: 0              # 关键帧纯追踪开关
+m1_redetect_every: 15           # 纯追踪重检测间隔帧数
+max_targets_per_frame: 0        # 单帧最大解算目标数，0为不限
+
+
+# ==================== 四、车体状态估计与火控 ====================
+use_g5_imm_ukf: 1               # 0原版SP25 EKF，1自研G5 IMM-UKF
+use_optimize_yaw: 0             # 1deg 离散重投影对比开关
+min_detect_count: 5             # 进入跟踪所需连续检出帧数
+max_temp_lost_count: 15         # 普通目标短暂丢失容忍帧数
+outpost_max_temp_lost_count: 75 # 前哨站短暂丢失容忍帧数
+enable_tinympc_planner: 0       # TinyMPC 轨迹规划器开关
+bullet_speed: 25.0              # 默认弹速，单位米每秒
+yaw_offset: 0.0                 # 偏航机械零偏，单位度
+pitch_offset: 0.0               # 俯仰机械零偏，单位度
+comming_angle: 55               # 切板进入角，单位度
+leaving_angle: 20               # 切板退出角，单位度
+decision_speed: 7               # 高低速决策切换转速
+high_speed_delay_time: 0.0      # 高速额外预测延时，单位秒
+low_speed_delay_time: 0.0       # 低速额外预测延时，单位秒
+first_tolerance: 3              # 近距发射容差，单位度
+second_tolerance: 2             # 远距发射容差，单位度
+judge_distance: 2               # 远近距分界距离，单位米
+auto_fire: 0                    # 自动击发开关
+fire_thresh: 0.0035             # 规划器击发误差门限
+max_yaw_acc: 50                 # 规划器偏航最大角加速度
+Q_yaw: [9e6, 0]                 # 规划器偏航状态权重
+R_yaw: [1]                      # 规划器偏航控制权重
+max_pitch_acc: 100              # 规划器俯仰最大角加速度
+Q_pitch: [9e6, 0]               # 规划器俯仰状态权重
+R_pitch: [1]                    # 规划器俯仰控制权重
+
+
+# ==================== 五、串口与 50Hz 闭环 PID ====================
+enable_serial: 1                # TTL 串口通信开关
+serial_device: "auto"           # 串口设备名，auto自动探测
+serial_baud: 115200             # 串口波特率
+serial_append_newline: 0        # 包尾追加换行符开关
+serial_zero_on_lost: 0          # 丢失目标发归零包开关
+serial_period_ms: 20            # PID 发送周期，单位毫秒
+serial_target_timeout_ms: 250   # 目标超时断发时间，单位毫秒
+pid_setpoint_lpf_alpha: 1.0     # 目标角低通滤波系数
+pid_yaw_kp: 0.42                # 偏航比例增益
+pid_yaw_ki: 0.05                # 偏航积分增益
+pid_yaw_kd: 0.010               # 偏航微分增益
+pid_pitch_kp: 0.38              # 俯仰比例增益
+pid_pitch_ki: 0.00              # 俯仰积分增益
+pid_pitch_kd: 0.008             # 俯仰微分增益
+pid_i_zone_deg: 3.0             # 积分分离区间，单位度
+pid_i_max_deg: 1.0              # 积分限幅，单位度
+pid_deadband_deg: 0.12          # 误差死区，单位度
+pid_yaw_max_out_deg: 30.0       # 偏航单步输出限幅，单位度
+pid_pitch_max_out_deg: 10.0     # 俯仰单步输出限幅，单位度
+
+
+# ==================== 六、可视化与录屏 ====================
+enable_window: 1                # 实时窗口显示开关
+enable_record: 0                # 视频或图片保存开关
+output_path: ""                 # 保存路径
+output_max_frames: 0            # 最大处理帧数，0为不限
