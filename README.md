@@ -1,93 +1,123 @@
-# new_detect_test (C++17 / xmake / OpenCV 4.13 / MindVision SDK)
+# RM_Vision_Deploy
 
-Pure-M1 character detection & 6DoF pose estimation in C++17 (`IFL-Net V2-Slim 448x336` / `YOLOv8n ONNX via cv::dnn` + `64-pt Sparse Edge Refinement`, without `minAreaRect` / `IPPE`), supporting unlimited live MindVision camera capture (`MVSDK`) and OpenCV `VideoWriter` video output.
+基于 **IFL-Net V2-Slim + Pure-M1 稀疏边缘 6DoF 位姿解算** 与可选 **整车状态估计器（SP25 11 维 EKF / G5 IMM-UKF）** 的 RoboMaster 自瞄视觉部署框架。
 
-## Structure
+采用 **SRP（单一职责原则）类 ROS 节点化架构** 与 **零命令行传参配置驱动构建**，一套 `xmake.lua` 覆盖传统无车体版与带车体估计版，适配 **树莓派 5（`aarch64`）** 与 **Intel NUC / 工控机（`x86_64`）**。
 
-- `xmake.lua` — xmake build script (uses local/system OpenCV by default without downloading; links `MVSDK`, C++17, `fastest`)
-- `include/tav_pose/` — `types.hpp`, `yolo_detector.hpp`, `sparse_edge_pose.hpp`, `mv_camera.hpp`
-- `src/` — `yolo_detector.cpp`, `sparse_edge_pose.cpp`, `mv_camera.cpp`, `main.cpp`
-- `assets/ifl_net_v2_448x336.onnx` — Default 3-scale (`P2+P3+P4`), 3-class (`1`, `3`, `sentary`) IFL-Net V2-Direct ONNX (`448x336`, `opset=12`)
-- `assets/roi_corner_v2_64x64.onnx` — Default `64x64` RoiCornerNetV2 ONNX (`Hybrid Option-A + O1n_pe`)
-- `assets/roi_corner_v2_48x48.onnx` — Optional compact `48x48` corner prior ONNX (`tiny48_fc`, ~2.4x faster CNN)
-- `assets/char3_det_416.onnx` — Optional 3-class YOLOv8n detect ONNX (`416x416`, `opset=12`)
-- `assets/templates.csv` — 64-point 3D planar contour templates with tangents and outward normals
+---
 
-## Build (Raspberry Pi 5 `aarch64` & Intel NUC / Linux VM `x86_64`)
+## 目录结构
 
-`xmake.lua` automatically adapts to both **Raspberry Pi 5 (`arm64` / `aarch64`)** and **Intel NUC (`x86_64`)**:
-- Searches local/system OpenCV first (`--opencv_dir`, `$OpenCV_DIR`, `~/install`, `/usr/local`, `/usr`, `/usr/include/{aarch64,x86_64}-linux-gnu/opencv4`, `pkg-config`, `cmake`) without downloading.
-- Searches MindVision SDK headers (`CameraApi.h`) and architecture-matched `libMVSDK.so` (`lib/arm64` on Pi 5, `lib/x64` on NUC, or `/usr/lib`, `/usr/local/lib`) with automatic `rpath` injection.
+```text
+cpp_deploy/
+├── xmake.lua                  # 唯一统一构建入口，零命令行参数
+├── assets/                    # ONNX 模型与 64 点 3D 字符模板
+│   ├── ifl_net_v2_448x336.onnx
+│   ├── roi_corner_v2_64x64.onnx
+│   ├── roi_corner_v2_48x48.onnx
+│   ├── char3_det_416.onnx
+│   └── templates.csv
+├── config/                    # SRP 配置文件（1 开 / 0 关）
+│   ├── build_config.lua       # 编译对象选择、SDK、线程优化、CPU 限核、GPU 开关
+│   ├── camera_config.yaml     # 摄像头采集、10ms 曝光、分辨率、内外参标定
+│   └── runtime_config.yaml    # 检测、Pure-M1、观测器、火控 PID、串口与显示参数
+├── tools/                     # 全项目唯一工具层（命名空间 tools::log/sched/cfg/node）
+│   ├── include/tools/         # log, sched, config, yaml_parser, node, math_tools, trajectory, img_tools, plotter, yaml
+│   ├── src/                   # 平铺实现源码
+│   └── xmake/deps.lua         # 第三方依赖自动探测
+├── observer/                  # 扁平化车体估计与火控核心（按配置按需编译）
+│   ├── ekf/                   # SP25 11 维 CV-EKF 内核
+│   ├── imm/                   # 自研 G5 IMM-UKF 内核
+│   ├── tracker/               # 整车跟踪与 Pure-M1 桥接
+│   ├── aim/                   # 弹道瞄准与击发决策
+│   ├── planner/               # 可选 TinyMPC 轨迹规划器
+│   └── include/               # 模块头文件
+├── ros/                       # 6 个 SRP 类 ROS 节点 + ROS2 colcon 兼容包
+│   ├── include/rm_ros/        # messages, ros2_adapter, camera/detector/pose/observer/control/visualizer_node
+│   ├── src/                   # 节点实现与统一主入口 rm_vision_main.cpp
+│   ├── package.xml
+│   └── CMakeLists.txt
+├── include/tav_pose/ & src/   # 底层检测器、Pure-M1（src/pose/）、迈德威视相机、TTL 串口
+└── docs/
+    ├── WARNING_ERROR_REFERENCE.md     # 统一英文 ERROR / WARNING / INFO 语录排查手册
+    └── ARCHITECTURE_REFACTOR_REPORT.md # 框架重构优化报告
+```
 
-### 1. Install Dependencies
+---
+
+## 快速编译与运行（零命令行传参）
+
+### 1. 安装依赖
+
 ```bash
-# Ubuntu / Debian / Raspberry Pi OS (NUC & Raspberry Pi 5)
+# 基础依赖（传统无车体版仅需以下包）
 sudo apt update
 sudo apt install -y build-essential git pkg-config cmake libopencv-dev
 
-# Optional: only needed if building sp_ekf_test inside sp_aim/
-sudo apt install -y libeigen3-dev libfmt-dev libspdlog-dev libyaml-cpp-dev nlohmann-json3-dev
+# 带车体估计器版本额外依赖（已移除 spdlog 依赖）
+sudo apt install -y libeigen3-dev libfmt-dev libyaml-cpp-dev nlohmann-json3-dev
 ```
-> **MindVision SDK (`MVSDK`) note**: Download MindVision Linux SDK and install the library matching your board architecture (`arm64` for Raspberry Pi 5, `x64` for Intel NUC), or pass `--mvsdk_dir=/path/to/linuxSDK` directly without global installation. Add MindVision udev rules (`88-mvusb.rules`) or run with USB write permission so `USBDEVFS_RESET` recovery works without `sudo`.
 
-### 2. Configure & Build
+> 迈德威视相机：安装对应架构的 MindVision Linux SDK（树莓派 5 为 `arm64`，NUC 为 `x64`）并配置 `88-mvusb.rules`；若仅离线跑视频/图片，可将 `config/build_config.lua` 中的 `ENABLE_MVSDK` 置 `0`。
+
+### 2. 修改配置开关
+
+编辑 `config/build_config.lua`（`1` = 开启，`0` = 关闭）：
+
+```lua
+-- 编译对象选择
+ENABLE_VEHICLE_OBSERVER = 1,   -- 0 传统无车体版，1 带车体估计版
+ENABLE_G5_IMM_UKF       = 1,   -- 0 仅编 SP25 EKF，1 编入自研 G5 IMM-UKF
+ENABLE_TINYMPC_PLANNER  = 0,   -- 1 编入 TinyMPC 规划器，0 不编译
+ENABLE_UDP_PLOTTER      = 0,   -- 1 编入 UDP 波形调试器，0 不编译
+ENABLE_ROS2_BRIDGE      = 0,   -- 1 链接 rclcpp 发布 ROS2 话题，0 本地节点
+
+-- 系统调度与硬件加速
+ENABLE_THREAD_OPT       = 1,   -- 线程调度优化（异步采集 + 多目标并发）
+ENABLE_CPU_CORE_LIMIT   = 1,   -- 限制 CPU 核数（sched_setaffinity + 线程池限制）
+MAX_CPU_CORES           = 4,   -- 最大使用核心数
+ENABLE_GPU_ACCEL        = 1,   -- 0 纯 CPU，1 启用硬件 GPU 自动择优
+ENABLE_GPU_FORCE        = 0,   -- 0 自动择优，1 强制走 GPU
+```
+
+### 3. 一键编译与启动
+
 ```bash
-cd ~/RM/new_detect_test
-git pull
-xmake f -c -m release   # Always re-configure (-c) when switching between Pi 5 (arm64) and NUC (x86_64)
+cd cpp_deploy
 xmake -j$(nproc)
+xmake run
 ```
 
-Useful configure options:
-- Specify custom OpenCV 4.10~4.13 install prefix (recommended on Pi 5 if system `apt` OpenCV is `< 4.8`): `xmake f -c -m release --opencv_dir=$HOME/install`
-- Custom unpacked MindVision SDK directory (auto-picks `lib/arm64` on Pi 5 or `lib/x64` on NUC): `xmake f -c -m release --mvsdk_dir=$HOME/linuxSDK_V2`
-- Build without MindVision SDK (offline `--image` / `--video` testing on any board): `xmake f -c -m release --with_mvsdk=false`
-- Build from `xmake-repo` (NUC recommended only; **avoid on 4GB Raspberry Pi 5** due to slow/OOM source compilation): `xmake f -c -m release --use_xrepo=true --opencv_ver=4.13.x`
+* 摄像头曝光（默认 `10000.0 us` 即 10 ms）、分辨率、降采样与内外参标定在 `config/camera_config.yaml` 中修改；
+* 检测阈值、Pure-M1 门控、观测器内核、PID 与串口参数在 `config/runtime_config.yaml` 中修改，无需重新编译。
 
-> **Raspberry Pi 5 / NUC GPU runtime tips**:
-> - GPU acceleration is automatic (`--gpu auto`, default): probes NVIDIA CUDA (`CUDA-FP16` / `CUDA`) and hardware OpenCL iGPU/dGPU (`OpenCL-FP16` / `OpenCL`, ignoring software CPU OpenCL), benchmarks GPU vs CPU on startup, and automatically falls back to CPU if no GPU is faster or available. Force modes via `--gpu on` / `--gpu off` (`--cpu`) or `ifl_gpu_mode` in `sp_aim/configs/sp_ekf_test.yaml`.
-> - Under Wayland / SSH headless environments, pass `--no-show`.
-> - Lock threads if needed with `--threads 4` (Pi 5 has 4 Cortex-A76 cores), and optionally test `--corner-model assets/roi_corner_v2_48x48.onnx` for lower ARM64 CPU load.
+---
 
-## Run Modes
+## ROS2 兼容构建（可选）
 
-### 1. Live MindVision Camera -> Video Output (Default, Unlimited Frames)
-
-Captures `640x480` frames continuously without frame limit (`max_frames=0`) using `CameraSetImageResolution` in the `MdVison_edu/demo/example1.cpp` MindVision SDK flow (8 ms default exposure, automatic intrinsics & distortion adaptation from calibrated `1280x1024`), uniformly downsamples via `cv::INTER_AREA` to `448x336` (zero cropping, `K` scaled `0.7x` automatically), runs **IFL-Net V2-Slim (`448x336`)** + Pure-M1 pose estimation, displays `cv::imshow` directly (unless `--no-show` is passed), and writes annotated video via OpenCV `VideoWriter` until you stop with `Ctrl+C`, `q`, or `ESC`:
+框架内置标准 ROS2 包描述文件 `ros/package.xml` 与 `ros/CMakeLists.txt`，可直接接入 ROS2 工作空间：
 
 ```bash
-# Default pipeline: hardware 640x480 -> 448x336 INTER_AREA -> IFL-Net V2-Slim + Pure-M1
-xmake run new_detect_test --camera --out out/mv_detect.mp4 --fps 30
-
-# Live preview + unlimited video recording + temporal tracking
-xmake run new_detect_test --camera --track --out out/mv_detect.avi
-
-# Pure headless recording (disable cv::imshow window) or fallback to YOLOv8n 416
-xmake run new_detect_test --camera --no-show --out out/mv_detect.avi
-xmake run new_detect_test --camera --no-downsample --model assets/char3_det_416.onnx --out out/mv_yolo.avi
+colcon build --packages-select rm_vision_nodes
+ros2 run rm_vision_nodes rm_vision_node
 ```
 
-Note: if OpenCV lacks FFmpeg/H.264 support when requesting `.mp4`, the writer automatically falls back to `MJPG` `.avi` so video saving succeeds.
+启用 `ENABLE_ROS2_BRIDGE = 1` 后，节点会自动向 `/rm_vision/aim_command` 发布 `geometry_msgs/msg/Vector3Stamped` 瞄准控制话题。
 
-### 2. Offline Video File -> Video Output
+---
 
-```bash
-xmake run new_detect_test --video input.mp4 --out out/pred.avi --show
-```
+## TTL 串口通信与外参约定
 
-### 3. Single Image Test & Latency Benchmark
+* **波特率**：`115200 8N1`，默认 `serial_device: "auto"` 自动探测 `/dev/ttyUSB0`、`/dev/ttyACM0`、`/dev/ttyAMA0`；未接串口时自动输出 Warning 并降级纯视觉运行。
+* **TX 发送格式**（50 Hz 闭环 PID）：`r <dyaw_deg> <dpitch_deg> #`（偏航左正右负，俯仰下正上负）。
+* **RX 接收格式**（云台世界系姿态角）：`yaw  pitch *`。
+* **外参标定**（FLU 坐标系，`+X` 前、`+Y` 左、`+Z` 上，配置位于 `config/camera_config.yaml`）：
+  * `t_camera2gimbal`: `[0.124, 0.0, -0.084]` m
+  * `t_muzzle2gimbal`: `[0.200, 0.0, -0.030]` m
 
-```bash
-xmake run new_detect_test --image ../../Photo/261118.jpg --bench 50
-xmake run new_detect_test --image ../../Photo/IMG_20261117141856.jpg --roi 305,108,464,431 --cls 3
-```
+---
 
-### 4. TTL Serial Output & Gimbal Feedback Protocol
+## 诊断与文档
 
-- **TX Format** (relative aim deltas in degrees, at `115200` baud `8N1`):
-  `r <dyaw_deg> <dpitch_deg> #`  
-  (`yaw`: left `+`, right `-`; `pitch`: down `+`, up `-`; `--serial-nl` appends `\n`, `--serial-zero-lost` transmits `r 0.00 0.00 #` on missed frames).
-- **RX Format** (current world gimbal angles in degrees):
-  `yaw  pitch *`
-- **Camera-to-IMU Extrinsic Offset**: camera sits in the `XOZ` plane `+124 mm` forward (`+X`) and `+84 mm` above (`+Z`, Earth-outward positive) the IMU (`--cam-imu-x 124 --cam-imu-y 0 --cam-imu-z 84`), combined with received world `pitch` for horizontal aiming transform.
-- **Serial Device Selection**: `--serial auto` (default in camera/video mode, probes `/dev/ttyUSB0`, `/dev/ttyACM0`, `/dev/ttyAMA0`, runs vision-only cleanly if absent), `--serial /dev/ttyUSB0`, or `--serial off`.
+* 全部英文日志格式统一为 `ERROR / WARNING / INFO: <Object> + <Definition>`，详见 [docs/WARNING_ERROR_REFERENCE.md](docs/WARNING_ERROR_REFERENCE.md)。
+* 架构设计、节点数据流与文件拆解对照见 [docs/ARCHITECTURE_REFACTOR_REPORT.md](docs/ARCHITECTURE_REFACTOR_REPORT.md)。
