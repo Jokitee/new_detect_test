@@ -112,7 +112,7 @@ void ensure_sdk_initialized() {
     std::call_once(once, []() { CameraSdkInit(1); });
 }
 
-void apply_requested_resolution(int h_camera,
+bool apply_requested_resolution(int h_camera,
                                 const tSdkCameraCapbility& cap,
                                 int req_w,
                                 int req_h,
@@ -129,9 +129,22 @@ void apply_requested_resolution(int h_camera,
                     cap.sResolutionRange.uBinAverageModeMask);
     }
 
+    int target_w = 0;
+    int target_h = 0;
+    int expected_hoff = 0;
+    int expected_voff = 0;
+    if (req_w > 0 && req_h > 0) {
+        target_w = std::max(min_w, std::clamp(req_w, min_w, max_w) & ~7);
+        target_h = std::max(min_h, std::clamp(req_h, min_h, max_h) & ~7);
+        expected_hoff = std::max(0, ((max_w - target_w) / 2) & ~7);
+        expected_voff = std::max(0, ((max_h - target_h) / 2) & ~7);
+    }
+
     const int n_presets = std::clamp(cap.iImageSizeDesc, 0, 64);
     tSdkImageResolution target_res{};
+    tSdkImageResolution full_preset{};
     bool found_preset = false;
+    bool found_full_preset = false;
     if (cap.pImageSizeDesc != nullptr) {
         for (int i = 0; i < n_presets; ++i) {
             const tSdkImageResolution& p = cap.pImageSizeDesc[i];
@@ -141,8 +154,20 @@ void apply_requested_resolution(int h_camera,
                             p.iWidthFOV, p.iHeightFOV, p.iHOffsetFOV, p.iVOffsetFOV,
                             p.uBinSumMode, p.uBinAverageMode, p.uSkipMode);
             }
-            if (req_w > 0 && req_h > 0 && !found_preset &&
-                p.iWidth == req_w && p.iHeight == req_h) {
+            if (!found_full_preset && p.iWidth == max_w && p.iHeight == max_h &&
+                p.uSkipMode == 0 && p.uBinSumMode == 0 && p.uBinAverageMode == 0 &&
+                p.iHOffsetFOV == 0 && p.iVOffsetFOV == 0) {
+                full_preset = p;
+                found_full_preset = true;
+            }
+            // Only accept a hardware preset if it actually matches a centered 1:1 crop of the sensor.
+            // Off-center EEPROM/firmware presets (e.g. right-cropped 640x480) must fall through to centered ROI.
+            if (target_w > 0 && target_h > 0 && !found_preset &&
+                p.iWidth == target_w && p.iHeight == target_h &&
+                p.uSkipMode == 0 && p.uBinSumMode == 0 && p.uBinAverageMode == 0 &&
+                p.iWidthFOV == target_w && p.iHeightFOV == target_h &&
+                std::abs(p.iHOffsetFOV - expected_hoff) <= 8 &&
+                std::abs(p.iVOffsetFOV - expected_voff) <= 8) {
                 target_res = p;
                 found_preset = true;
             }
@@ -150,9 +175,9 @@ void apply_requested_resolution(int h_camera,
     }
     if (log_presets) std::fflush(stdout);
 
-    if (req_w <= 0 || req_h <= 0) return;
+    if (req_w <= 0 || req_h <= 0) return false;
 
-    const char* mode_tag = "preset";
+    const char* mode_tag = "preset_centered";
     if (!found_preset) {
         CameraGetImageResolution(h_camera, &target_res);
         target_res.iIndex = 0xFF;
@@ -163,38 +188,90 @@ void apply_requested_resolution(int h_camera,
         target_res.iHeightZoomHd = 0;
         target_res.iWidthZoomSw = 0;
         target_res.iHeightZoomSw = 0;
-        if (req_w * 2 == max_w && req_h * 2 == max_h &&
-            (cap.sResolutionRange.uSkipModeMask & 0x1U) != 0U) {
-            mode_tag = "skip2x2";
-            target_res.uSkipMode = 1;
-            target_res.iHOffsetFOV = 0;
-            target_res.iVOffsetFOV = 0;
-            target_res.iWidthFOV = max_w;
-            target_res.iHeightFOV = max_h;
-            target_res.iWidth = req_w;
-            target_res.iHeight = req_h;
-        } else {
-            mode_tag = "custom_roi";
-            int w = std::clamp(req_w, min_w, max_w);
-            int h = std::clamp(req_h, min_h, max_h);
-            w = std::max(min_w, w & ~7);
-            h = std::max(min_h, h & ~7);
-            target_res.uSkipMode = 0;
-            target_res.iHOffsetFOV = std::max(0, ((max_w - w) / 2) & ~7);
-            target_res.iVOffsetFOV = std::max(0, ((max_h - h) / 2) & ~7);
-            target_res.iWidthFOV = w;
-            target_res.iHeightFOV = h;
-            target_res.iWidth = w;
-            target_res.iHeight = h;
+        mode_tag = "custom_center_roi";
+        target_res.uSkipMode = 0;
+        target_res.iHOffsetFOV = expected_hoff;
+        target_res.iVOffsetFOV = expected_voff;
+        target_res.iWidthFOV = target_w;
+        target_res.iHeightFOV = target_h;
+        target_res.iWidth = target_w;
+        target_res.iHeight = target_h;
+    }
+
+    const int res_status = CameraSetImageResolution(h_camera, &target_res);
+    tSdkImageResolution verify_res{};
+    const bool got_verify =
+        (CameraGetImageResolution(h_camera, &verify_res) == CAMERA_STATUS_SUCCESS);
+    const bool hw_centered_ok =
+        (res_status == CAMERA_STATUS_SUCCESS) && got_verify &&
+        (verify_res.iWidth == target_w && verify_res.iHeight == target_h) &&
+        (verify_res.uSkipMode == 0) &&
+        (verify_res.iWidthFOV == target_w && verify_res.iHeightFOV == target_h) &&
+        (std::abs(verify_res.iHOffsetFOV - expected_hoff) <= 16) &&
+        (std::abs(verify_res.iVOffsetFOV - expected_voff) <= 16);
+
+    std::printf("[MvCamera] CameraSetImageResolution(%dx%d off=(%d,%d), %s) status=%d verify_off=(%d,%d) ok=%d\n",
+                target_res.iWidth, target_res.iHeight, target_res.iHOffsetFOV, target_res.iVOffsetFOV,
+                mode_tag, res_status,
+                got_verify ? verify_res.iHOffsetFOV : -1,
+                got_verify ? verify_res.iVOffsetFOV : -1,
+                hw_centered_ok ? 1 : 0);
+
+    if (hw_centered_ok || (target_w == max_w && target_h == max_h)) {
+        return false;
+    }
+
+    // Hardware rejected centered ROI or shifted it off-center: capture full sensor and center-crop in software.
+    std::printf("[MvCamera] Falling back to full %dx%d + exact software center crop (%dx%d).\n",
+                max_w, max_h, target_w, target_h);
+    if (found_full_preset) {
+        target_res = full_preset;
+    } else {
+        target_res.iIndex = 0xFF;
+        target_res.uSkipMode = 0;
+        target_res.uBinSumMode = 0;
+        target_res.uBinAverageMode = 0;
+        target_res.uResampleMask = 0;
+        target_res.iWidthZoomHd = 0;
+        target_res.iHeightZoomHd = 0;
+        target_res.iWidthZoomSw = 0;
+        target_res.iHeightZoomSw = 0;
+        target_res.iHOffsetFOV = 0;
+        target_res.iVOffsetFOV = 0;
+        target_res.iWidthFOV = max_w;
+        target_res.iHeightFOV = max_h;
+        target_res.iWidth = max_w;
+        target_res.iHeight = max_h;
+    }
+    CameraSetImageResolution(h_camera, &target_res);
+    return true;
+}
+
+MvResolutionInfo apply_sw_crop_metadata(MvResolutionInfo info,
+                                        bool sw_center_crop,
+                                        int crop_w,
+                                        int crop_h,
+                                        bool log_active) {
+    if (sw_center_crop && info.valid && crop_w > 0 && crop_h > 0 &&
+        info.out_width >= crop_w && info.out_height >= crop_h) {
+        const int x0 = (info.out_width - crop_w) / 2;
+        const int y0 = (info.out_height - crop_h) / 2;
+        const double sx = static_cast<double>(info.fov_width) / std::max(1, info.out_width);
+        const double sy = static_cast<double>(info.fov_height) / std::max(1, info.out_height);
+        info.h_offset += static_cast<int>(std::lround(x0 * sx));
+        info.v_offset += static_cast<int>(std::lround(y0 * sy));
+        info.fov_width = static_cast<int>(std::lround(crop_w * sx));
+        info.fov_height = static_cast<int>(std::lround(crop_h * sy));
+        info.out_width = crop_w;
+        info.out_height = crop_h;
+        if (log_active) {
+            std::printf("[MvCamera] Effective SW center-crop resolution: %dx%d (FOV=%dx%d off=(%d,%d))\n",
+                        info.out_width, info.out_height,
+                        info.fov_width, info.fov_height,
+                        info.h_offset, info.v_offset);
         }
     }
-    const int res_status = CameraSetImageResolution(h_camera, &target_res);
-    std::printf("[MvCamera] CameraSetImageResolution(%dx%d, %s) status = %d\n",
-                target_res.iWidth, target_res.iHeight, mode_tag, res_status);
-    if (res_status != CAMERA_STATUS_SUCCESS) {
-        std::printf("[MvCamera] Warning: CameraSetImageResolution rejected (status=%d); "
-                    "check [MvCamera] Preset list or use --cam-w 0 --cam-h 0.\n", res_status);
-    }
+    return info;
 }
 
 MvResolutionInfo query_active_resolution(int h_camera, bool log_active) {
@@ -335,8 +412,10 @@ bool MvCamera::init_hardware(bool throw_on_error, bool quiet_enum_fail) {
         }
     }
 
-    apply_requested_resolution(h_camera_, tCapability, req_width_, req_height_,
-                               max_width_, max_height_, !quiet_enum_fail);
+    sw_crop_w_ = (req_width_ > 0) ? std::min(req_width_, max_width_) : 0;
+    sw_crop_h_ = (req_height_ > 0) ? std::min(req_height_, max_height_) : 0;
+    sw_center_crop_ = apply_requested_resolution(h_camera_, tCapability, req_width_, req_height_,
+                                                 max_width_, max_height_, !quiet_enum_fail);
 
     // Disable AE/AWB and lock manual exposure/gain/format BEFORE CameraPlay.
     configure_hardware(mono_sensor_);
@@ -347,7 +426,9 @@ bool MvCamera::init_hardware(bool throw_on_error, bool quiet_enum_fail) {
         std::printf("[MvCamera] Warning: CameraPlay status = %d\n", play_status);
     }
 
-    const MvResolutionInfo info = query_active_resolution(h_camera_, !quiet_enum_fail);
+    const MvResolutionInfo info = apply_sw_crop_metadata(
+        query_active_resolution(h_camera_, !quiet_enum_fail),
+        sw_center_crop_, sw_crop_w_, sw_crop_h_, !quiet_enum_fail);
     {
         std::lock_guard<std::mutex> lk(frame_mutex_);
         res_info_ = info;
@@ -382,13 +463,17 @@ bool MvCamera::try_recover_connection(int last_status, int& reconnect_failures) 
                 tSdkCameraCapbility cap{};
                 if (req_width_ > 0 && req_height_ > 0 &&
                     CameraGetCapability(h_camera_, &cap) == CAMERA_STATUS_SUCCESS) {
-                    apply_requested_resolution(h_camera_, cap, req_width_, req_height_,
-                                               max_width_, max_height_, false);
+                    sw_crop_w_ = std::min(req_width_, max_width_);
+                    sw_crop_h_ = std::min(req_height_, max_height_);
+                    sw_center_crop_ = apply_requested_resolution(h_camera_, cap, req_width_, req_height_,
+                                                                 max_width_, max_height_, false);
                 }
                 configure_hardware(mono_sensor_);
                 CameraClearBuffer(h_camera_);
                 CameraPlay(h_camera_);
-                const MvResolutionInfo info = query_active_resolution(h_camera_, false);
+                const MvResolutionInfo info = apply_sw_crop_metadata(
+                    query_active_resolution(h_camera_, false),
+                    sw_center_crop_, sw_crop_w_, sw_crop_h_, false);
                 {
                     std::lock_guard<std::mutex> lk(frame_mutex_);
                     res_info_ = info;
@@ -484,8 +569,16 @@ void MvCamera::capture_loop() {
         if (dims_ok) {
             const int mat_type =
                 (sFrameInfo.uiMediaType == CAMERA_MEDIA_TYPE_MONO8) ? CV_8UC1 : CV_8UC3;
+            cv::Mat raw_view(cv::Size(w, h), mat_type, rgb_buffer_);
             cv::Mat tmp;
-            cv::Mat(cv::Size(w, h), mat_type, rgb_buffer_).copyTo(tmp);
+            if (sw_center_crop_ && sw_crop_w_ > 0 && sw_crop_h_ > 0 &&
+                w >= sw_crop_w_ && h >= sw_crop_h_) {
+                const int x0 = (w - sw_crop_w_) / 2;
+                const int y0 = (h - sw_crop_h_) / 2;
+                raw_view(cv::Rect(x0, y0, sw_crop_w_, sw_crop_h_)).copyTo(tmp);
+            } else {
+                raw_view.copyTo(tmp);
+            }
             {
                 std::lock_guard<std::mutex> lk(frame_mutex_);
                 latest_frame_ = std::move(tmp);

@@ -55,6 +55,9 @@ private:
     double req_exposure_us_ = 10000.0;
     int req_width_ = 640;
     int req_height_ = 480;
+    bool sw_center_crop_ = false;
+    int sw_crop_w_ = 0;
+    int sw_crop_h_ = 0;
     std::string dev_sn_;
     std::string dev_product_;
     unsigned char* rgb_buffer_ = nullptr;
