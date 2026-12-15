@@ -205,8 +205,17 @@ double rot_err_deg(const cv::Matx33d& R1, const cv::Matx33d& R2);
 void compute_hist_percentiles_u8(const cv::Mat& core, double& p50, double& p95);
 double pca_roll_deg(const std::vector<cv::Point2d>& pts);
 bool solve_6x6(const cv::Matx66d& H, const cv::Vec6d& g, cv::Vec6d& dx);
-cv::Mat build_led_masked_sub_f32(const cv::Mat& gray, int x0, int y0, int x1, int y1,
-                                 const cv::Rect2f& box);
+cv::Mat build_led_masked_sub_f32(const cv::Mat& gray,
+                                 int ix0,
+                                 int iy0,
+                                 int ix1,
+                                 int iy1,
+                                 int x0,
+                                 int y0,
+                                 int x1,
+                                 int y1,
+                                 double led_thr,
+                                 double bg_med);
 void linear_quantile_range(std::vector<float>& vals, double q_lo, double q_hi,
                            float& out_lo, float& out_hi);
 double boundary_phot_contrast(const cv::Mat& gs, const SolverWorkspace& ws);
