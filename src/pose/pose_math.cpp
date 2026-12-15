@@ -305,6 +305,8 @@ double prior_continuity_penalty(const cv::Matx33d& R,
 
 }  // namespace pose_detail
 
+using namespace pose_detail;
+
 std::vector<CharTemplate> load_templates_csv(const std::string& csv_path) {
     std::ifstream ifs(csv_path);
     if (!ifs.is_open()) {
