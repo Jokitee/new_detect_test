@@ -27,6 +27,10 @@ bool DetectorNode::init() {
 
     try {
         const tav_pose::GpuMode gpu_mode = tools::sched::Manager::resolve_gpu_mode(cfg_.scheduler);
+        const tav_pose::DetInputMode input_mode =
+            (cfg_.det_use_joint_edge != 0)
+                ? tav_pose::DetInputMode::JointEdge
+                : (cfg_.det_use_gray != 0 ? tav_pose::DetInputMode::Gray3 : tav_pose::DetInputMode::Bgr);
         detector_ = std::make_unique<tav_pose::YoloDetector>(
             model_path,
             class_names_,
@@ -34,7 +38,7 @@ bool DetectorNode::init() {
             cfg_.det_height,
             cfg_.det_conf_thresh,
             cfg_.det_nms_thresh,
-            cfg_.det_use_gray != 0,
+            input_mode,
             gpu_mode);
         ready_ = true;
         return true;

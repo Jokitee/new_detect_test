@@ -3,6 +3,8 @@
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 
 namespace tav_pose {
@@ -71,14 +73,14 @@ YoloDetector::YoloDetector(const std::string& onnx_path,
                            int input_h,
                            float conf_thresh,
                            float nms_thresh,
-                           bool use_gray_3ch,
+                           DetInputMode input_mode,
                            GpuMode gpu_mode)
     : class_names_(std::move(class_names)),
       input_w_(input_w),
       input_h_(input_h),
       conf_thresh_(conf_thresh),
       nms_thresh_(nms_thresh),
-      use_gray_3ch_(use_gray_3ch) {
+      input_mode_(input_mode) {
     net_ = cv::dnn::readNetFromONNX(onnx_path);
     if (net_.empty()) {
         throw std::runtime_error("Failed to load ONNX model: " + onnx_path);
@@ -87,6 +89,106 @@ YoloDetector::YoloDetector(const std::string& onnx_path,
     out_names_.assign(cv_names.begin(), cv_names.end());
     backend_status_ = configure_dnn_backend(
         net_, onnx_path, out_names_, cv::Size(input_w_, input_h_), 3, gpu_mode);
+}
+
+YoloDetector::YoloDetector(const std::string& onnx_path,
+                           std::vector<std::string> class_names,
+                           int input_w,
+                           int input_h,
+                           float conf_thresh,
+                           float nms_thresh,
+                           bool use_gray_3ch,
+                           GpuMode gpu_mode)
+    : YoloDetector(onnx_path,
+                   std::move(class_names),
+                   input_w,
+                   input_h,
+                   conf_thresh,
+                   nms_thresh,
+                   use_gray_3ch ? DetInputMode::Gray3 : DetInputMode::Bgr,
+                   gpu_mode) {}
+
+cv::Mat YoloDetector::preprocess_joint_edge(const cv::Mat& bgr, float chroma_gain, int deadband) {
+    if (bgr.empty()) return {};
+
+    cv::Mat bgr3;
+    if (bgr.channels() == 1) {
+        cv::cvtColor(bgr, bgr3, cv::COLOR_GRAY2BGR);
+    } else if (bgr.channels() == 4) {
+        cv::cvtColor(bgr, bgr3, cv::COLOR_BGRA2BGR);
+    } else {
+        bgr3 = bgr;
+    }
+
+    std::vector<cv::Mat> ch;
+    cv::split(bgr3, ch);  // ch[0]=B, ch[1]=G, ch[2]=R
+
+    cv::Mat gray;
+    cv::cvtColor(bgr3, gray, cv::COLOR_BGR2GRAY);
+
+    cv::Mat rb_raw;
+    cv::subtract(ch[2], ch[0], rb_raw, cv::noArray(), CV_16S);
+
+    // Estimate per-frame white-balance (R - B) cast via strided median so achromatic plates stay neutral.
+    std::vector<int16_t> samples;
+    samples.reserve((rb_raw.rows / 4 + 1) * (rb_raw.cols / 4 + 1));
+    for (int y = 0; y < rb_raw.rows; y += 4) {
+        const int16_t* row = rb_raw.ptr<int16_t>(y);
+        for (int x = 0; x < rb_raw.cols; x += 4) {
+            samples.push_back(row[x]);
+        }
+    }
+    int16_t wb_bias = 0;
+    if (!samples.empty()) {
+        const size_t mid = samples.size() / 2;
+        std::nth_element(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(mid), samples.end());
+        if (samples.size() % 2 == 1) {
+            wb_bias = samples[mid];
+        } else {
+            const int16_t hi = samples[mid];
+            std::nth_element(samples.begin(), samples.begin() + static_cast<std::ptrdiff_t>(mid - 1), samples.begin() + static_cast<std::ptrdiff_t>(mid));
+            wb_bias = static_cast<int16_t>((static_cast<int>(samples[mid - 1]) + static_cast<int>(hi)) / 2);
+        }
+    }
+
+    cv::Mat rb_soft(rb_raw.size(), CV_16S);
+    const int db = std::max(0, deadband);
+    for (int y = 0; y < rb_raw.rows; ++y) {
+        const int16_t* src_row = rb_raw.ptr<int16_t>(y);
+        int16_t* dst_row = rb_soft.ptr<int16_t>(y);
+        for (int x = 0; x < rb_raw.cols; ++x) {
+            const int v = static_cast<int>(src_row[x]) - static_cast<int>(wb_bias);
+            if (v > db) {
+                dst_row[x] = static_cast<int16_t>(v - db);
+            } else if (v < -db) {
+                dst_row[x] = static_cast<int16_t>(v + db);
+            } else {
+                dst_row[x] = 0;
+            }
+        }
+    }
+
+    cv::Mat c_signed;
+    cv::convertScaleAbs(rb_soft, c_signed, 0.55 * static_cast<double>(chroma_gain), 128.0);
+
+    cv::Mat gx_y, gy_y, ax_y, ay_y, ey;
+    cv::Sobel(gray, gx_y, CV_16S, 1, 0, 3);
+    cv::Sobel(gray, gy_y, CV_16S, 0, 1, 3);
+    cv::convertScaleAbs(gx_y, ax_y, 0.25);
+    cv::convertScaleAbs(gy_y, ay_y, 0.25);
+    cv::add(ax_y, ay_y, ey);
+
+    cv::Mat gx_c, gy_c, ax_c, ay_c, ec, e_joint;
+    cv::Sobel(rb_soft, gx_c, CV_16S, 1, 0, 3);
+    cv::Sobel(rb_soft, gy_c, CV_16S, 0, 1, 3);
+    cv::convertScaleAbs(gx_c, ax_c, 0.30 * static_cast<double>(chroma_gain));
+    cv::convertScaleAbs(gy_c, ay_c, 0.30 * static_cast<double>(chroma_gain));
+    cv::add(ax_c, ay_c, ec);
+    cv::max(ey, ec, e_joint);
+
+    cv::Mat merged;
+    cv::merge(std::vector<cv::Mat>{gray, c_signed, e_joint}, merged);
+    return merged;
 }
 
 void YoloDetector::decode_yolov8(const cv::Mat& out_raw,
@@ -256,7 +358,7 @@ std::vector<Detection> YoloDetector::detect(const cv::Mat& bgr) const {
     if (bgr.empty()) return {};
 
     cv::Mat src;
-    if (use_gray_3ch_) {
+    if (input_mode_ == DetInputMode::Gray3) {
         cv::Mat gray;
         if (bgr.channels() == 3) {
             cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
@@ -297,6 +399,10 @@ std::vector<Detection> YoloDetector::detect(const cv::Mat& bgr) const {
         cv::resize(src, resized, cv::Size(nw, nh), 0, 0, interp);
         cv::copyMakeBorder(resized, canvas, top, bottom, left, right,
                            cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
+    }
+
+    if (input_mode_ == DetInputMode::JointEdge) {
+        canvas = preprocess_joint_edge(canvas);
     }
 
     cv::Mat blob = cv::dnn::blobFromImage(

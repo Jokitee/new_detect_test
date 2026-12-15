@@ -8,6 +8,13 @@
 
 namespace tav_pose {
 
+/// Input preprocessing mode for YoloDetector.
+enum class DetInputMode {
+    Bgr = 0,        ///< Raw 3-channel BGR input
+    Gray3 = 1,      ///< Replicated 3-channel grayscale [Gray, Gray, Gray]
+    JointEdge = 2,  ///< 3-channel [Gray, C_wb_soft, E_joint] chromaticity + joint edge input
+};
+
 /// Unified ONNX detector supporting both YOLOv8 (3D tensor) and IFL-Net anchor-free (multi-scale 4D heads).
 class YoloDetector {
 public:
@@ -17,8 +24,20 @@ public:
                  int input_h = 336,
                  float conf_thresh = 0.45f,
                  float nms_thresh = 0.45f,
-                 bool use_gray_3ch = true,
+                 DetInputMode input_mode = DetInputMode::JointEdge,
                  GpuMode gpu_mode = GpuMode::Auto);
+
+    YoloDetector(const std::string& onnx_path,
+                 std::vector<std::string> class_names,
+                 int input_w,
+                 int input_h,
+                 float conf_thresh,
+                 float nms_thresh,
+                 bool use_gray_3ch,
+                 GpuMode gpu_mode = GpuMode::Auto);
+
+    /// Build 3-channel [Gray, C_wb_soft, E_joint] representation matching training preprocessing.
+    static cv::Mat preprocess_joint_edge(const cv::Mat& bgr, float chroma_gain = 1.6f, int deadband = 18);
 
     std::vector<Detection> detect(const cv::Mat& bgr) const;
 
@@ -56,7 +75,7 @@ private:
     int input_h_;
     float conf_thresh_;
     float nms_thresh_;
-    bool use_gray_3ch_;
+    DetInputMode input_mode_;
     DnnBackendStatus backend_status_;
 };
 

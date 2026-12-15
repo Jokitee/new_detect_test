@@ -67,15 +67,16 @@ struct CameraConfig {
 struct RuntimeConfig {
     tools::sched::Config scheduler;
 
- // 检测与资产路径
-    std::string det_model_path = "assets/ifl_net_v2_448x336.onnx";
+    // 检测与资产路径
+    std::string det_model_path = "assets/ifl_net_v2_digit_only_448x336.onnx";
     std::string corner_model_path = "assets/roi_corner_v2_64x64.onnx";
     std::string templates_path = "assets/templates.csv";
     int det_width = 448;
     int det_height = 336;
     float det_conf_thresh = 0.45f;
     float det_nms_thresh = 0.45f;
-    int det_use_gray = 1;
+    int det_use_gray = 0;
+    int det_use_joint_edge = 1;
     std::string enemy_color = "red";
     std::string color_mode = "auto";
     int fallback_to_enemy_color = 1;

@@ -37,6 +37,7 @@ bool Loader::load_runtime_config(const std::string& path, RuntimeConfig& out) {
     out.det_conf_thresh = static_cast<float>(parse_double(kv, "det_conf_thresh", out.det_conf_thresh));
     out.det_nms_thresh = static_cast<float>(parse_double(kv, "det_nms_thresh", out.det_nms_thresh));
     out.det_use_gray = parse_flag01(kv, "det_use_gray", out.det_use_gray);
+    out.det_use_joint_edge = parse_flag01(kv, "det_use_joint_edge", out.det_use_joint_edge);
     out.enemy_color = parse_string(kv, "enemy_color", out.enemy_color);
     out.color_mode = parse_string(kv, "color_mode", out.color_mode);
     out.fallback_to_enemy_color = parse_flag01(kv, "fallback_to_enemy_color", out.fallback_to_enemy_color);
@@ -151,6 +152,7 @@ std::string Loader::export_sp_compat_yaml(const CameraConfig& cam,
     ofs << "ifl_conf: " << rt.det_conf_thresh << "\n";
     ofs << "ifl_nms: " << rt.det_nms_thresh << "\n";
     ofs << "ifl_use_gray: " << (rt.det_use_gray ? "true" : "false") << "\n";
+    ofs << "ifl_use_joint_edge: " << (rt.det_use_joint_edge ? "true" : "false") << "\n";
     ofs << "ifl_gpu_mode: \"" << gpu_str << "\"\n";
     ofs << "ifl_use_undistort: " << (cam.enable_undistort ? "true" : "false") << "\n";
     ofs << "ifl_one_as_big: " << (rt.one_as_big_armor ? "true" : "false") << "\n";

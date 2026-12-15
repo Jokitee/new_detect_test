@@ -70,14 +70,15 @@ PureM1ArmorDetector::PureM1ArmorDetector(const std::string& config_path, bool de
     const std::string enemy_str = read_yaml_or<std::string>(yaml, "enemy_color", "red");
     enemy_color_ = (enemy_str == "blue") ? auto_aim::Color::blue : auto_aim::Color::red;
 
-    const std::string model_rel = read_yaml_or<std::string>(yaml, "ifl_model_path", "assets/ifl_net_v2_448x336.onnx");
+    const std::string model_rel = read_yaml_or<std::string>(yaml, "ifl_model_path", "assets/ifl_net_v2_digit_only_448x336.onnx");
     const std::string corner_rel = read_yaml_or<std::string>(yaml, "ifl_corner_model_path", "assets/roi_corner_v2_64x64.onnx");
     const std::string tpl_rel = read_yaml_or<std::string>(yaml, "ifl_templates_path", "assets/templates.csv");
     const int det_w = read_yaml_or<int>(yaml, "ifl_det_w", 448);
     const int det_h = read_yaml_or<int>(yaml, "ifl_det_h", 336);
     const float conf = read_yaml_or<float>(yaml, "ifl_conf", 0.45f);
     const float nms = read_yaml_or<float>(yaml, "ifl_nms", 0.45f);
-    const bool use_gray = read_yaml_or<bool>(yaml, "ifl_use_gray", true);
+    const bool use_gray = read_yaml_or<bool>(yaml, "ifl_use_gray", false);
+    const bool use_joint_edge = read_yaml_or<bool>(yaml, "ifl_use_joint_edge", true);
     const std::string gpu_str = read_yaml_or<std::string>(yaml, "ifl_gpu_mode", "auto");
     const tav_pose::GpuMode gpu_mode = tav_pose::parse_gpu_mode(gpu_str);
 
@@ -105,8 +106,11 @@ PureM1ArmorDetector::PureM1ArmorDetector(const std::string& config_path, bool de
     for (const auto& t : templates_) cls_names.push_back(t.name);
     if (cls_names.empty()) cls_names = {"1", "3", "sentary"};
 
+    const tav_pose::DetInputMode input_mode =
+        use_joint_edge ? tav_pose::DetInputMode::JointEdge
+                       : (use_gray ? tav_pose::DetInputMode::Gray3 : tav_pose::DetInputMode::Bgr);
     detector_ = std::make_unique<tav_pose::YoloDetector>(
-        model_path, cls_names, det_w, det_h, conf, nms, use_gray, gpu_mode);
+        model_path, cls_names, det_w, det_h, conf, nms, input_mode, gpu_mode);
 
     if (!corner_rel.empty()) {
         const std::string corner_path = resolve_path(corner_rel, config_path);

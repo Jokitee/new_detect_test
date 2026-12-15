@@ -14,7 +14,7 @@ enable_gpu_force: 0             # 强制锁定 GPU 开关
 
 
 # ==================== 二、模型与目标检测 ====================
-det_model_path: "assets/ifl_net_v2_448x336.onnx"
+det_model_path: "assets/ifl_net_v2_digit_only_448x336.onnx"
 corner_model_path: "assets/roi_corner_v2_64x64.onnx"
 templates_path: "assets/templates.csv"
 
@@ -22,7 +22,8 @@ det_width: 448                  # 检测网络输入宽
 det_height: 336                 # 检测网络输入高
 det_conf_thresh: 0.45           # 检测置信度阈值
 det_nms_thresh: 0.45            # NMS 重叠阈值
-det_use_gray: 1                 # 单通道灰度输入开关
+det_use_gray: 0                 # 单通道灰度输入开关
+det_use_joint_edge: 1           # 灰度色度联合边缘输入开关
 enemy_color: "red"              # 敌方颜色 red / blue
 color_mode: "auto"              # 颜色模式 auto / force_enemy / red / blue / off
 fallback_to_enemy_color: 1      # 无灯条靶标回退敌方色开关
