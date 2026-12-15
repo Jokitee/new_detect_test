@@ -5,22 +5,6 @@
 namespace tav_pose {
 using namespace pose_detail;
 
-namespace {
-cv::Mat ensure_gray_u8(const cv::Mat& src) {
-    if (src.channels() == 1 && src.depth() == CV_8U) return src;
-    cv::Mat gray1;
-    if (src.channels() == 3) {
-        cv::cvtColor(src, gray1, cv::COLOR_BGR2GRAY);
-        if (gray1.depth() != CV_8U) gray1.convertTo(gray1, CV_8U);
-    } else {
-        src.convertTo(gray1, CV_8U);
-    }
-    return gray1;
-}
-
-
-}  // namespace
-
 RoiCornerPrior::RoiCornerPrior(const std::string& onnx_path, GpuMode gpu_mode) {
     net_ = cv::dnn::readNetFromONNX(onnx_path);
     if (net_.empty()) {

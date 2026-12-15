@@ -63,6 +63,18 @@ inline bool is_finite_pose(const cv::Matx33d& R, const cv::Vec3d& t) {
     return t[2] > 1.0;
 }
 
+inline cv::Mat ensure_gray_u8(const cv::Mat& src) {
+    if (src.channels() == 1 && src.depth() == CV_8U) return src;
+    cv::Mat gray1;
+    if (src.channels() == 3) {
+        cv::cvtColor(src, gray1, cv::COLOR_BGR2GRAY);
+        if (gray1.depth() != CV_8U) gray1.convertTo(gray1, CV_8U);
+    } else {
+        src.convertTo(gray1, CV_8U);
+    }
+    return gray1;
+}
+
 inline float sample_bilinear_f32(const cv::Mat& img, float x, float y) {
     if (!std::isfinite(x) || !std::isfinite(y) || img.empty()) return 0.0f;
     const int w = img.cols;
