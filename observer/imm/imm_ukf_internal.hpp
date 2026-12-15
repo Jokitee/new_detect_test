@@ -23,13 +23,13 @@ constexpr double kChi2_8_95 = 15.507;
 using Mat7 = ObjDecoupledImmUkf::Mat7;
 using Vec7 = ObjDecoupledImmUkf::Vec7;
 
-double circular_mean_2(double a0, double a1, double w0, double w1) {
+inline double circular_mean_2(double a0, double a1, double w0, double w1) {
     return std::atan2(w0 * std::sin(a0) + w1 * std::sin(a1),
                       w0 * std::cos(a0) + w1 * std::cos(a1));
 }
 
 /// Factorize 7x7 SPD matrix with jitter + eigendecomposition fallback; returns LLT + lower factor L.
-Eigen::LLT<Mat7> safe_llt_7(const Mat7& A, Mat7& L_out) {
+inline Eigen::LLT<Mat7> safe_llt_7(const Mat7& A, Mat7& L_out) {
     const Mat7 S = 0.5 * (A + A.transpose());
     double jitter = 0.0;
     for (int i = 0; i < 7; ++i) {
