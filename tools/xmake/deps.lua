@@ -1,14 +1,45 @@
 --[[
 ================================================================================
   文件名：tools/xmake/deps.lua
-  功  能：第三方库自动探测模块
+  功  能：第三方库自动探测与构建配置加载模块（Xmake script-scope module）
 ================================================================================
 ]]
 
-local M = {}
-
-local function flag_on(v)
+function flag_on(v)
     return (v == 1 or v == true)
+end
+
+function flag_num(v)
+    return flag_on(v) and 1 or 0
+end
+
+function load_build_config(cfg_file)
+    if not os.isfile(cfg_file) then
+        raise("ERROR: BuildSystem + Missing config/build_config.lua")
+    end
+    local text = io.readfile(cfg_file)
+    if not text then
+        raise("ERROR: BuildSystem + Failed to read config/build_config.lua")
+    end
+    text = text:gsub("%-%-%[%[.-%]%]", "")
+    local cfg = {}
+    for line in text:gmatch("[^\r\n]+") do
+        local clean = line:gsub("%-%-.*$", "")
+        local k, v = clean:match("^%s*([%w_]+)%s*=%s*(.-)%s*,?%s*$")
+        if k and v and #v > 0 then
+            if v == "true" then
+                cfg[k] = true
+            elseif v == "false" then
+                cfg[k] = false
+            elseif tonumber(v) ~= nil then
+                cfg[k] = tonumber(v)
+            else
+                local s = v:match('^"(.*)"$') or v:match("^'(.*)'$")
+                cfg[k] = s or v
+            end
+        end
+    end
+    return cfg
 end
 
 local function expand_home(p)
@@ -45,7 +76,7 @@ local function try_pkg(find_package, target, names, fallback_incs, fallback_link
     return false
 end
 
-function M.configure_opencv(find_package, target, cfg, is_arm64)
+function configure_opencv(find_package, target, cfg, is_arm64)
     local function try_prefix(prefix)
         if not prefix or #prefix == 0 or not os.isdir(prefix) then return false end
         local incdir = nil
@@ -133,7 +164,7 @@ function M.configure_opencv(find_package, target, cfg, is_arm64)
     raise("ERROR: BuildSystem + Local OpenCV not found. Check config/build_config.lua.")
 end
 
-function M.configure_mvsdk(target, cfg, is_arm64, arch)
+function configure_mvsdk(target, cfg, is_arm64, arch)
     if not flag_on(cfg.ENABLE_MVSDK) then
         target:add("defines", "TAV_WITH_MVSDK=0")
         return
@@ -190,7 +221,7 @@ function M.configure_mvsdk(target, cfg, is_arm64, arch)
     target:add("links", "MVSDK")
 end
 
-function M.configure_ros2(target, cfg)
+function configure_ros2(target, cfg)
     if not flag_on(cfg.ENABLE_ROS2_BRIDGE) then return end
     local roots = {}
     for p in string.gmatch(os.getenv("AMENT_PREFIX_PATH") or "", "[^:]+") do
@@ -219,12 +250,10 @@ function M.configure_ros2(target, cfg)
     target:add("links", "rclcpp", "rcl", "rcutils", "geometry_msgs__rosidl_typesupport_cpp")
 end
 
-function M.configure_observer_pkgs(find_package, target)
+function configure_observer_pkgs(find_package, target)
     try_pkg(find_package, target, {"pkgconfig::eigen3", "cmake::Eigen3"}, {"/usr/include/eigen3", "/usr/local/include/eigen3"}, {})
     try_pkg(find_package, target, {"pkgconfig::yaml-cpp", "cmake::yaml-cpp"}, {}, {"yaml-cpp"})
     try_pkg(find_package, target, {"pkgconfig::fmt", "cmake::fmt"}, {}, {"fmt"})
     try_pkg(find_package, target, {"pkgconfig::nlohmann_json", "cmake::nlohmann_json"}, {}, {})
 end
-
-return M
 
