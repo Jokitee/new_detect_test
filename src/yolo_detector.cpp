@@ -120,21 +120,20 @@ cv::Mat YoloDetector::preprocess_joint_edge(const cv::Mat& bgr, float chroma_gai
         bgr3 = bgr;
     }
 
-    std::vector<cv::Mat> ch;
-    cv::split(bgr3, ch);  // ch[0]=B, ch[1]=G, ch[2]=R
-
-    cv::Mat gray;
+    cv::Mat ch_b, ch_r, gray;
+    cv::extractChannel(bgr3, ch_b, 0);
+    cv::extractChannel(bgr3, ch_r, 2);
     cv::cvtColor(bgr3, gray, cv::COLOR_BGR2GRAY);
 
     cv::Mat rb_raw;
-    cv::subtract(ch[2], ch[0], rb_raw, cv::noArray(), CV_16S);
+    cv::subtract(ch_r, ch_b, rb_raw, cv::noArray(), CV_16S);
 
-    // Estimate per-frame white-balance (R - B) cast via strided median so achromatic plates stay neutral.
+    // Estimate per-frame white-balance (R - B) cast via 16x16 strided median.
     std::vector<int16_t> samples;
-    samples.reserve((rb_raw.rows / 4 + 1) * (rb_raw.cols / 4 + 1));
-    for (int y = 0; y < rb_raw.rows; y += 4) {
+    samples.reserve((rb_raw.rows / 16 + 1) * (rb_raw.cols / 16 + 1));
+    for (int y = 0; y < rb_raw.rows; y += 16) {
         const int16_t* row = rb_raw.ptr<int16_t>(y);
-        for (int x = 0; x < rb_raw.cols; x += 4) {
+        for (int x = 0; x < rb_raw.cols; x += 16) {
             samples.push_back(row[x]);
         }
     }
@@ -151,22 +150,13 @@ cv::Mat YoloDetector::preprocess_joint_edge(const cv::Mat& bgr, float chroma_gai
         }
     }
 
-    cv::Mat rb_soft(rb_raw.size(), CV_16S);
     const int db = std::max(0, deadband);
-    for (int y = 0; y < rb_raw.rows; ++y) {
-        const int16_t* src_row = rb_raw.ptr<int16_t>(y);
-        int16_t* dst_row = rb_soft.ptr<int16_t>(y);
-        for (int x = 0; x < rb_raw.cols; ++x) {
-            const int v = static_cast<int>(src_row[x]) - static_cast<int>(wb_bias);
-            if (v > db) {
-                dst_row[x] = static_cast<int16_t>(v - db);
-            } else if (v < -db) {
-                dst_row[x] = static_cast<int16_t>(v + db);
-            } else {
-                dst_row[x] = 0;
-            }
-        }
-    }
+    cv::Mat pos, neg, rb_soft;
+    cv::subtract(rb_raw, cv::Scalar(static_cast<double>(wb_bias + db)), pos);
+    cv::max(pos, 0.0, pos);
+    cv::subtract(rb_raw, cv::Scalar(static_cast<double>(wb_bias - db)), neg);
+    cv::min(neg, 0.0, neg);
+    cv::add(pos, neg, rb_soft);
 
     cv::Mat c_signed;
     cv::convertScaleAbs(rb_soft, c_signed, 0.55 * static_cast<double>(chroma_gain), 128.0);
@@ -264,7 +254,7 @@ void YoloDetector::decode_ifl_net(const std::vector<cv::Mat>& outs,
         throw std::runtime_error("Unexpected IFL-Net ONNX output tensor shapes");
     }
 
-    const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
+    static const cv::Mat kernel = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(3, 3));
 
     for (const auto& hm : hm_list) {
         const int H = hm.size[2];
@@ -286,6 +276,10 @@ void YoloDetector::decode_ifl_net(const std::vector<cv::Mat>& outs,
 
         for (int c = 0; c < nc; ++c) {
             cv::Mat hm_c(H, W, CV_32FC1, const_cast<float*>(hm_ptr + c * HW));
+            double max_val = 0.0;
+            cv::minMaxLoc(hm_c, nullptr, &max_val);
+            if (max_val < static_cast<double>(conf_thresh_)) continue;
+
             cv::Mat dilated;
             cv::dilate(hm_c, dilated, kernel, cv::Point(-1, -1), 1, cv::BORDER_CONSTANT, cv::Scalar(0.0));
 

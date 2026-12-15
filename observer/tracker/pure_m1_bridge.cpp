@@ -57,19 +57,25 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
     }
     last_undistorted_bgr_ = bgr;
 
-    cv::Mat gray;
-    if (bgr.channels() >= 3) {
-        cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
-    } else {
-        gray = bgr;
-    }
-
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<tav_pose::Detection> dets;
+    cv::Mat gray;
+    bool has_gray = false;
+    auto ensure_gray = [&]() {
+        if (!has_gray) {
+            if (bgr.channels() >= 3) {
+                cv::cvtColor(bgr, gray, cv::COLOR_BGR2GRAY);
+            } else {
+                gray = bgr;
+            }
+            has_gray = true;
+        }
+    };
     bool used_tracker = false;
 
     if (use_tracking_ && has_prev_track_ && frames_since_redetect_ < redetect_every_ &&
         prev_cls_id_ >= 0 && prev_cls_id_ < static_cast<int>(templates_.size())) {
+        ensure_gray();
         const auto m1_trk = tav_pose::SparseEdgePoseSolver::solve_tracking(
             gray, prev_rvec_, prev_tvec_, templates_[prev_cls_id_], K_last_, 16);
         if (m1_trk.valid && m1_trk.edge_frac >= 0.45 && m1_trk.edge_med_px <= 1.8) {
@@ -131,10 +137,13 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
     }
 
     if (!used_tracker) {
-        dets = detector_->detect(gray);
+        dets = detector_->detect(bgr);
         frames_since_redetect_ = 0;
     }
     const auto t_det = std::chrono::steady_clock::now();
+    if (!dets.empty()) {
+        ensure_gray();
+    }
 
     std::vector<tav_pose::PosePrior> matched_priors(dets.size());
     int prior_used_count = 0;

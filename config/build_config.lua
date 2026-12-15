@@ -33,10 +33,10 @@ return {
     ENABLE_THREAD_OPT           = 1,
 
     -- 限制 CPU 核心数量，1开启绑核与线程池限核，0不限制
-    ENABLE_CPU_CORE_LIMIT       = 1,
+    ENABLE_CPU_CORE_LIMIT       = 0,
 
     -- 最大允许使用的 CPU 核心数
-    MAX_CPU_CORES               = 4,
+    MAX_CPU_CORES               = 8,
 
     -- 绑核起始逻辑核心号
     CPU_CORE_START_INDEX        = 0,

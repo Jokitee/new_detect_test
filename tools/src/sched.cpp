@@ -48,10 +48,12 @@ Status Manager::apply_process_policy(const Config& cfg) {
     }
     st.applied_max_cores = target_cores;
 
- // 限制 OpenCV 内部并行线程池，避免与采集/控制线程争抢核心
+    // 限制或放开 OpenCV 内部并行线程池，避免低核数限制拖慢 cv::dnn 卷积
     if (cfg.enable_cpu_core_limit != 0) {
         cv::setNumThreads(target_cores);
-    } else if (!st.thread_opt_active) {
+    } else if (st.thread_opt_active) {
+        cv::setNumThreads(st.host_logical_cores);
+    } else {
         cv::setNumThreads(1);
     }
 

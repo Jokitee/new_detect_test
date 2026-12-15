@@ -6,8 +6,8 @@
 
 # ==================== 一、系统调度热配置 ====================
 enable_thread_opt: 1            # 线程调度优化开关
-enable_cpu_core_limit: 1        # CPU 核心数限制开关
-max_cpu_cores: 4                # 最大允许核心数
+enable_cpu_core_limit: 0        # CPU 核心数限制开关
+max_cpu_cores: 8                # 最大允许核心数
 cpu_core_start_index: 0         # 绑核起始核心号
 enable_gpu_accel: 1             # GPU 硬件加速开关
 enable_gpu_force: 0             # 强制锁定 GPU 开关
