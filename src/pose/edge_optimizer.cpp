@@ -51,7 +51,7 @@ void edge_search_src(const EdgeImgSource& src,
                      const std::vector<cv::Point2d>& n_img,
                      int rad,
                      EdgeSearchScratch& sc,
-                     double* out_phot = nullptr) {
+                     double* out_phot) {
     const int n_pts = static_cast<int>(pts_img.size());
     const int len = 2 * rad + 1;
     const int dlen = len - 2;
@@ -261,9 +261,9 @@ double refine_chamfer_gated(const cv::Mat& dt,
                             const CameraIntrinsics& K,
                             SolverWorkspace& ws,
                             double r_mm,
-                            int iters = 5,
-                            double gate = 8.0,
-                            double huber = 3.0) {
+                            int iters,
+                            double gate,
+                            double huber) {
     const size_t N = tpl.points.size();
     ws.ds.resize(N);
     ws.gxs.resize(N);
@@ -387,7 +387,7 @@ void refine_edges_lie(const cv::Mat& gs,
                       double r_mm,
                       double& out_med,
                       double& out_frac,
-                      double huber = 1.5) {
+                      double huber) {
     out_med = std::numeric_limits<double>::quiet_NaN();
     out_frac = 0.0;
     const EdgeImgSource src = EdgeImgSource::from_blur(gs);
@@ -440,7 +440,7 @@ void refine_edges_lie_adaptive(const EdgeImgSource& src,
                                double& out_med,
                                double& out_frac,
                                double& out_phot,
-                               int eval_rad = 4) {
+                               int eval_rad) {
     int cur_rad = std::max(3, r0);
     const int next_max = std::clamp(eval_rad + 1, 5, 8);
     for (int it = 0; it < edge_steps; ++it) {
