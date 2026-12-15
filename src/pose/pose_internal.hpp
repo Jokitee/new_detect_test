@@ -218,7 +218,12 @@ cv::Mat build_led_masked_sub_f32(const cv::Mat& gray,
                                  double bg_med);
 void linear_quantile_range(std::vector<float>& vals, double q_lo, double q_hi,
                            float& out_lo, float& out_hi);
-double boundary_phot_contrast(const cv::Mat& gs, const SolverWorkspace& ws);
+double boundary_phot_contrast(const cv::Mat& gs,
+                                const CharTemplate& tpl,
+                                const cv::Matx33d& R,
+                                const cv::Vec3d& t,
+                                const CameraIntrinsics& K,
+                                SolverWorkspace& ws);
 bool validate_pose_prior_for_box(const PosePrior* prior, const cv::Rect2f& box,
                                  const CameraIntrinsics& K, cv::Matx33d& R_out, cv::Vec3d& t_out);
 double prior_continuity_penalty(const cv::Matx33d& R, const cv::Vec3d& t,
@@ -226,30 +231,64 @@ double prior_continuity_penalty(const cv::Matx33d& R, const cv::Vec3d& t,
                                 const PosePrior& prior);
 
 // Edge & Chamfer Lie-algebra optimizer (edge_optimizer.cpp)
-void edge_search_src(const EdgeImgSource& src, const std::vector<cv::Point2d>& uv,
-                     const std::vector<cv::Point2d>& n_img, int r_max, double min_grad,
-                     EdgeSearchScratch& scratch);
+void edge_search_src(const EdgeImgSource& src,
+                     const std::vector<cv::Point2d>& pts_img,
+                     const std::vector<cv::Point2d>& n_img,
+                     int rad,
+                     EdgeSearchScratch& sc,
+                     double* out_phot = nullptr);
 void project_points_chamfer(const CharTemplate& tpl, const cv::Matx33d& R, const cv::Vec3d& t,
                             const CameraIntrinsics& K, SolverWorkspace& ws);
 void project_points_and_normals(const CharTemplate& tpl, const cv::Matx33d& R, const cv::Vec3d& t,
-                                const CameraIntrinsics& K, SolverWorkspace& ws);
+                                const CameraIntrinsics& K, SolverWorkspace& ws,
+                                bool need_jac_state);
 bool apply_lie_step(cv::Matx33d& R, cv::Vec3d& t, const cv::Vec6d& dx);
-double refine_chamfer_gated(const cv::Mat& dt, const cv::Mat& dtx, const cv::Mat& dty,
-                            const CharTemplate& tpl, cv::Matx33d& R, cv::Vec3d& t,
-                            const CameraIntrinsics& K, double ox, double oy, int iters,
-                            SolverWorkspace& ws);
-void refine_edges_lie(const cv::Mat& gs, const CharTemplate& tpl, cv::Matx33d& R, cv::Vec3d& t,
-                      const CameraIntrinsics& K, double ox, double oy, int r_max, int iters,
-                      double min_grad, double huber, SolverWorkspace& ws);
-void eval_edge_residual_and_phot(const EdgeImgSource& src, const CharTemplate& tpl,
-                                 const cv::Matx33d& R, const cv::Vec3d& t,
-                                 const CameraIntrinsics& K, double ox, double oy, int r_max,
-                                 double min_grad, SolverWorkspace& ws, double& med_out,
-                                 double& frac_out, double& phot_out);
-void refine_edges_lie_adaptive(const EdgeImgSource& src, const CharTemplate& tpl,
-                               cv::Matx33d& R, cv::Vec3d& t, const CameraIntrinsics& K,
-                               double ox, double oy, int r_max, int max_iters, double min_grad,
-                               double huber, SolverWorkspace& ws);
+double refine_chamfer_gated(const cv::Mat& dt,
+                            const cv::Mat& dtx,
+                            const cv::Mat& dty,
+                            cv::Matx33d& R,
+                            cv::Vec3d& t,
+                            const CharTemplate& tpl,
+                            const CameraIntrinsics& K,
+                            SolverWorkspace& ws,
+                            double r_mm,
+                            int iters = 5,
+                            double gate = 8.0,
+                            double huber = 3.0);
+void refine_edges_lie(const cv::Mat& gs,
+                      cv::Matx33d& R,
+                      cv::Vec3d& t,
+                      const CharTemplate& tpl,
+                      const CameraIntrinsics& K,
+                      const std::vector<int>& radii,
+                      SolverWorkspace& ws,
+                      double r_mm,
+                      double& out_med,
+                      double& out_frac,
+                      double huber = 1.5);
+void eval_edge_residual_and_phot(const EdgeImgSource& src,
+                                 const cv::Matx33d& R,
+                                 const cv::Vec3d& t,
+                                 const CharTemplate& tpl,
+                                 const CameraIntrinsics& K,
+                                 int rad,
+                                 SolverWorkspace& ws,
+                                 double& out_med,
+                                 double& out_frac,
+                                 double& out_phot);
+void refine_edges_lie_adaptive(const EdgeImgSource& src,
+                               cv::Matx33d& R,
+                               cv::Vec3d& t,
+                               const CharTemplate& tpl,
+                               const CameraIntrinsics& K,
+                               int edge_steps,
+                               int r0,
+                               SolverWorkspace& ws,
+                               double r_mm,
+                               double& out_med,
+                               double& out_frac,
+                               double& out_phot,
+                               int eval_rad = 4);
 
 }  // namespace pose_detail
 }  // namespace tav_pose
