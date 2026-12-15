@@ -33,10 +33,12 @@ Status Manager::apply_process_policy(const Config& cfg) {
 
     int target_cores = st.host_logical_cores;
     if (cfg.enable_cpu_core_limit != 0) {
-        if (cfg.max_cpu_cores <= 0) {
+        if (cfg.max_cpu_cores < 0) {
             RM_WARN_DETAIL("SystemScheduler", "Invalid max_cpu_cores configuration",
-                              "fallback to 1 core");
-            target_cores = 1;
+                              "fallback to all host cores");
+            target_cores = st.host_logical_cores;
+        } else if (cfg.max_cpu_cores == 0) {
+            target_cores = st.host_logical_cores;
         } else if (cfg.max_cpu_cores > st.host_logical_cores) {
             RM_WARN_DETAIL("SystemScheduler", "Requested CPU core limit exceeds host cores",
                               "requested=" + std::to_string(cfg.max_cpu_cores) +
@@ -48,7 +50,7 @@ Status Manager::apply_process_policy(const Config& cfg) {
     }
     st.applied_max_cores = target_cores;
 
-    // 限制或放开 OpenCV 内部并行线程池，避免低核数限制拖慢 cv::dnn 卷积
+    // 限制或释放 OpenCV 并行线程池（默认不限核，释放全部逻辑核心用于检测与位姿并行）
     if (cfg.enable_cpu_core_limit != 0) {
         cv::setNumThreads(target_cores);
     } else if (st.thread_opt_active) {
@@ -58,12 +60,13 @@ Status Manager::apply_process_policy(const Config& cfg) {
     }
 
 #ifdef __linux__
- // 同步环境变量，约束 OpenMP / OpenBLAS 线程池规模
-    if (cfg.enable_cpu_core_limit != 0) {
-        const std::string n_str = std::to_string(target_cores);
-        ::setenv("OMP_NUM_THREADS", n_str.c_str(), 1);
-        ::setenv("OPENBLAS_NUM_THREADS", n_str.c_str(), 1);
+    const int omp_threads = (cfg.enable_cpu_core_limit != 0)
+                                ? target_cores
+                                : (st.thread_opt_active ? st.host_logical_cores : 1);
+    ::setenv("OMP_NUM_THREADS", std::to_string(omp_threads).c_str(), 1);
+    ::setenv("OPENBLAS_NUM_THREADS", "1", 1);
 
+    if (cfg.enable_cpu_core_limit != 0) {
         cpu_set_t mask;
         CPU_ZERO(&mask);
         const int start_idx = std::clamp(cfg.cpu_core_start_index, 0, st.host_logical_cores - 1);
@@ -107,12 +110,13 @@ void Manager::configure_worker_thread(const std::string& thread_name,
 #ifdef __linux__
     const unsigned hw = std::thread::hardware_concurrency();
     const int host_cores = static_cast<int>(hw > 0 ? hw : 1);
+    const bool limit_cores = (cfg.enable_cpu_core_limit != 0);
     const int pool_size =
-        (cfg.enable_cpu_core_limit != 0 && cfg.max_cpu_cores > 0)
+        (limit_cores && cfg.max_cpu_cores > 0)
             ? std::min(cfg.max_cpu_cores, host_cores)
             : host_cores;
 
-    if (preferred_core_offset >= 0 && pool_size > 0) {
+    if (limit_cores && preferred_core_offset >= 0 && pool_size > 0) {
         const int start_idx = std::clamp(cfg.cpu_core_start_index, 0, host_cores - 1);
         const int core_id = (start_idx + (preferred_core_offset % pool_size)) % host_cores;
         cpu_set_t mask;

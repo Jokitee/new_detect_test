@@ -178,7 +178,7 @@ DnnBackendStatus configure_dnn_backend(cv::dnn::Net& net,
     }
 
     if (candidates.empty()) {
-        status.summary = "CPU (no hardware GPU detected)";
+        status.summary = "CPU (no CUDA/OpenCL hardware GPU detected)";
         return status;
     }
 

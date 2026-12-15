@@ -32,11 +32,11 @@ return {
     -- 线程调度优化，1开启异步采集与并发解算，0关闭
     ENABLE_THREAD_OPT           = 1,
 
-    -- 限制 CPU 核心数量，1开启绑核与线程池限核，0不限制
+    -- 限制 CPU 核心数量，1开启绑核与线程池限核，0默认调用全部核心
     ENABLE_CPU_CORE_LIMIT       = 0,
 
-    -- 最大允许使用的 CPU 核心数
-    MAX_CPU_CORES               = 8,
+    -- 最大允许使用的 CPU 核心数，0为全部逻辑核心
+    MAX_CPU_CORES               = 0,
 
     -- 绑核起始逻辑核心号
     CPU_CORE_START_INDEX        = 0,
