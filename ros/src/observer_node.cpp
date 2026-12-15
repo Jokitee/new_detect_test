@@ -193,7 +193,6 @@ ObserverStepResult ObserverNode::process(const ImageFrameMsg& frame,
     return res;
 }
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 
 #endif  // RM_CFG_ENABLE_VEHICLE_OBSERVER

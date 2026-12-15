@@ -78,7 +78,6 @@ private:
     bool ready_ = false;
 };
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 
 #endif  // RM_CFG_ENABLE_VEHICLE_OBSERVER

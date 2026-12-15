@@ -167,6 +167,5 @@ tav_pose::SerialTxStatus ControlNode::latest_tx_status() const {
     return serial_.latest_tx_status();
 }
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 

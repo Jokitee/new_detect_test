@@ -228,6 +228,5 @@ PoseArrayMsg PoseNode::process(const ImageFrameMsg& frame, const DetectionArrayM
     return out;
 }
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 

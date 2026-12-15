@@ -80,6 +80,5 @@ std::string DetectorNode::backend_summary() const {
     return detector_ ? detector_->backend_status().summary : "uninitialized";
 }
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 

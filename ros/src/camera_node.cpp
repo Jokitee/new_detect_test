@@ -197,6 +197,5 @@ bool CameraNode::grab_frame(ImageFrameMsg& out) {
     return true;
 }
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 

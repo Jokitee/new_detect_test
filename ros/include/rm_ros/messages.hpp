@@ -82,6 +82,5 @@ struct AimCommandMsg {
     double nis = 0.0;
 };
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 

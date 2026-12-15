@@ -185,5 +185,4 @@ bool VisualizerNode::render_observer_canvas(cv::Mat& canvas,
     return emit_canvas(canvas, false);
 }
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros

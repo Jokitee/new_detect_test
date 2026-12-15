@@ -97,6 +97,5 @@ private:
 #endif
 };
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 

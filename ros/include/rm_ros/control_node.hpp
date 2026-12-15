@@ -51,6 +51,5 @@ private:
     bool ready_ = false;
 };
 
-}  // namespace rm {
-namespace ros
+}  // namespace rm::ros
 
