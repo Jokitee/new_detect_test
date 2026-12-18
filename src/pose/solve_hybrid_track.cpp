@@ -258,6 +258,12 @@ PoseResult SparseEdgePoseSolver::solve_cold_start_hybrid(const cv::Mat& gray,
     for (size_t i = 1; i < refined.size(); ++i) {
         if (rot_err_deg(best.R, refined[i].R) > 10.0) {
             res.mirror_gap = (best.phot - refined[i].phot) / std::max(std::abs(best.phot), 1.0);
+            res.has_alt = true;
+            res.alt_rvec = mat_to_rvec(refined[i].R);
+            res.alt_tvec = refined[i].t;
+            res.alt_edge_med_px = refined[i].med;
+            res.alt_edge_frac = refined[i].frac;
+            res.alt_phot_contrast = refined[i].phot;
             break;
         }
     }

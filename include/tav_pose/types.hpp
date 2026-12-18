@@ -60,6 +60,12 @@ struct PoseResult {
     double mirror_gap = 0.0;
     double solve_ms = 0.0;
     bool used_fallback = false;
+    bool has_alt = false;
+    cv::Vec3d alt_rvec{0.0, 0.0, 0.0};
+    cv::Vec3d alt_tvec{0.0, 0.0, 0.0};
+    double alt_edge_med_px = 0.0;
+    double alt_edge_frac = 0.0;
+    double alt_phot_contrast = 0.0;
     PoseTiming timing;
 };
 

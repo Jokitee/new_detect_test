@@ -73,6 +73,7 @@ public:
     void set_external_priors(std::vector<ExternalPosePrior> priors) {
         external_priors_ = std::move(priors);
     }
+    void set_R_gimbal2world(const Eigen::Matrix3d& R_g2w) { R_gimbal2world_ = R_g2w; }
     bool prior_enabled() const { return m1_prior_enable_; }
     void set_prior_enabled(bool en) { m1_prior_enable_ = en; }
 
@@ -108,6 +109,10 @@ private:
     std::unique_ptr<tav_pose::YoloDetector> detector_;
     std::unique_ptr<tav_pose::RoiCornerPrior> corner_prior_;
     std::vector<tav_pose::CharTemplate> templates_;
+
+    bool has_cam2world_extrinsic_ = false;
+    Eigen::Matrix3d R_camera2gimbal_ = Eigen::Matrix3d::Identity();
+    Eigen::Matrix3d R_gimbal2world_ = Eigen::Matrix3d::Identity();
 
     bool has_prev_track_ = false;
     int prev_cls_id_ = -1;

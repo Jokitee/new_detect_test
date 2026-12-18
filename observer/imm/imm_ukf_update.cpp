@@ -3,6 +3,43 @@
 namespace sp_new {
 using namespace imm_detail;
 
+namespace {
+
+ObjDecoupledImmUkf::Mat4 harden_plate_R(const ObjDecoupledImmUkf::Mat4& S2_pred_q,
+                                        const ObjDecoupledImmUkf::Mat4& Rq_base,
+                                        const ObjDecoupledImmUkf::Vec4& y2_q,
+                                        int update_count) {
+    using Mat4 = ObjDecoupledImmUkf::Mat4;
+    Mat4 Rq = Rq_base;
+    const Mat4 S2q_raw = 0.5 * (S2_pred_q + Rq + (S2_pred_q + Rq).transpose());
+
+    // Guard against isolated mirror-yaw outliers while retaining valid 3D position bearing/range.
+    if (update_count > 4) {
+        const double s_yaw = std::max(S2q_raw(3, 3), 1e-12);
+        const double nis_yaw = (y2_q[3] * y2_q[3]) / s_yaw;
+        if (nis_yaw > 9.0) {
+            const double r_factor = nis_yaw / 9.0;
+            const double yaw_scale = std::min(r_factor * r_factor, 1e5);
+            Rq(3, 3) = Rq_base(3, 3) + (yaw_scale - 1.0) * s_yaw;
+        }
+    }
+
+    // S-scaled Huber inflation bounds Kalman step even when S_pred dominates R_base.
+    const Mat4 S2q = 0.5 * (S2_pred_q + Rq + (S2_pred_q + Rq).transpose());
+    const double d2_q = y2_q.dot(S2q.llt().solve(y2_q));
+    if (d2_q > kChi2_4_99) {
+        double ratio = d2_q / kChi2_4_99;
+        if (update_count > 6 && d2_q > 60.0) {
+            ratio *= (d2_q / 60.0);
+        }
+        ratio = std::min(ratio, 500.0);
+        Rq += (ratio - 1.0) * S2q;
+    }
+    return Rq;
+}
+
+}  // namespace
+
 void ObjDecoupledImmUkf::finalize_imm_and_update_common(
     int m_vis, double nis1, double nis2, double det1, double det2,
     double e_pos, double e_rot, double max_da, double& gamma_g_out) {
@@ -81,17 +118,11 @@ void ObjDecoupledImmUkf::update_1plate(const ArmorObservation& obs, int aid) {
     Vec4 y2 = z_obs - zm2;
     y2[0] = wrap_rad(y2[0]); y2[1] = wrap_rad(y2[1]); y2[3] = wrap_rad(y2[3]);
 
-    // Fast-path Huber outlier variance inflation reusing S2_inv
-    Mat4 R_eff = R_base;
+    // Per-channel yaw protection + S-scaled Huber outlier variance inflation
+    const Mat4 R_eff = harden_plate_R(S2_pred, R_base, y2, update_count_);
     Mat4 S2 = 0.5 * (S2_pred + R_eff + (S2_pred + R_eff).transpose());
     Mat4 S2_inv = S2.inverse();
-    double nis2 = y2.dot(S2_inv * y2);
-    if (nis2 > kChi2_4_99) {
-        R_eff = R_base * std::min(nis2 / kChi2_4_99, 100.0);
-        S2 = 0.5 * (S2_pred + R_eff + (S2_pred + R_eff).transpose());
-        S2_inv = S2.inverse();
-        nis2 = y2.dot(S2_inv * y2);
-    }
+    const double nis2 = y2.dot(S2_inv * y2);
 
     Mat4 S1 = 0.5 * (S1_pred + R_eff + (S1_pred + R_eff).transpose());
     Mat4 S1_inv = S1.inverse();
@@ -161,20 +192,11 @@ void ObjDecoupledImmUkf::update_2plates(
     }
 
     Mat8 R_stack = Mat8::Zero();
-    R_stack.block<4, 4>(0, 0) = R0;
-    R_stack.block<4, 4>(4, 4) = R1;
-
-    // Per-plate Huber check using M2 4x4 blocks
     for (int q = 0; q < 2; ++q) {
         const int c0 = 4 * q;
-        const Mat4 Rq = (q == 0) ? R0 : R1;
-        const Mat4 S2q = 0.5 * (S2_pred.block<4, 4>(c0, c0) + Rq
-                              + (S2_pred.block<4, 4>(c0, c0) + Rq).transpose());
-        const Vec4 yq = y2.segment<4>(c0);
-        const double d2_q = yq.dot(S2q.llt().solve(yq));
-        if (d2_q > kChi2_4_99) {
-            R_stack.block<4, 4>(c0, c0) = Rq * std::min(d2_q / kChi2_4_99, 100.0);
-        }
+        const Mat4& Rq = (q == 0) ? R0 : R1;
+        R_stack.block<4, 4>(c0, c0) = harden_plate_R(
+            S2_pred.block<4, 4>(c0, c0), Rq, y2.segment<4>(c0), update_count_);
     }
 
     Mat8 S1 = 0.5 * (S1_pred + R_stack + (S1_pred + R_stack).transpose());

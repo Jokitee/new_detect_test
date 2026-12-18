@@ -17,7 +17,7 @@ namespace tav_pose {
 struct PosePrior {
     cv::Vec3d rvec{0.0, 0.0, 0.0};
     cv::Vec3d tvec{0.0, 0.0, 0.0};
-    double rot_pen_per_deg = 0.35;    ///< Score penalty per deg of 3D rotation delta (capped at 45 deg)
+    double rot_pen_per_deg = 0.35;    ///< Score penalty per deg of 3D rotation delta (capped at 120 deg)
     double trans_pen_per_mm = 0.015;  ///< Score penalty per mm of 3D translation delta (capped at 400 mm)
     bool valid = false;
 };

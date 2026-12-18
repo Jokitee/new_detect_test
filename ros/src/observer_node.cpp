@@ -103,6 +103,7 @@ ObserverStepResult ObserverNode::process(const ImageFrameMsg& frame,
                             0.0))).normalized();
     }
     solver_->set_R_gimbal2world(q);
+    detector_->set_R_gimbal2world(solver_->R_gimbal2world());
 
     // 2. 时序位姿先验回投
     const tav_pose::CameraIntrinsics* active_K_ptr = &frame.active_K;

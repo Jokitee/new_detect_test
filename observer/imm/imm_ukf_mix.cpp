@@ -219,28 +219,50 @@ std::vector<Eigen::Vector4d> ObjDecoupledImmUkf::armor_xyza_list() const {
     return out;
 }
 
-int ObjDecoupledImmUkf::match_single_armor(const ArmorObservation& obs) const {
-    struct Cand { double dist; int id; Eigen::Vector4d xyza; };
-    const auto list = armor_xyza_list();
-    std::vector<Cand> cands;
+namespace {
+
+struct ArmorCand {
+    double dist;
+    int id;
+    Eigen::Vector4d xyza;
+};
+
+std::vector<ArmorCand> sorted_top_armors(const std::vector<Eigen::Vector4d>& list) {
+    std::vector<ArmorCand> cands;
     cands.reserve(list.size());
     for (int i = 0; i < static_cast<int>(list.size()); ++i) {
         cands.push_back({list[i].head<3>().norm(), i, list[i]});
     }
-    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
+    std::sort(cands.begin(), cands.end(), [](const ArmorCand& a, const ArmorCand& b) {
         return a.dist < b.dist;
     });
+    if (cands.size() > 3) cands.resize(3);
+    return cands;
+}
 
-    const int n_top = std::min(3, static_cast<int>(cands.size()));
+double armor_match_cost(const ArmorObservation& obs, const Eigen::Vector4d& xyza) {
+    const Eigen::Vector3d ypd_p = ObjDecoupledImmUkf::xyz2ypd(xyza.head<3>());
+    const double d_eff = std::max(0.5 * (obs.ypd[2] + ypd_p[2]), 0.4);
+    const double e_bear = std::abs(ObjDecoupledImmUkf::wrap_rad(obs.ypd[0] - ypd_p[0]));
+    const double e_pit  = std::abs(ObjDecoupledImmUkf::wrap_rad(obs.ypd[1] - ypd_p[1]));
+    const double e_lat  = d_eff * std::hypot(e_bear, e_pit);
+    const double e_rad  = std::abs(obs.ypd[2] - ypd_p[2]);
+    const double e_yaw  = std::abs(ObjDecoupledImmUkf::wrap_rad(obs.yaw - xyza[3]));
+    // Saturate yaw discrepancy so a mirror flip cannot override a 0.31 m spatial mismatch.
+    return (e_lat / 0.08) + (e_rad / 0.35) + std::min(e_yaw, 0.90) / 0.35;
+}
+
+}  // namespace
+
+int ObjDecoupledImmUkf::match_single_armor(const ArmorObservation& obs) const {
+    const auto cands = sorted_top_armors(armor_xyza_list());
     int best_id = cands[0].id;
     double min_err = std::numeric_limits<double>::max();
-    for (int k = 0; k < n_top; ++k) {
-        const Eigen::Vector3d ypd_p = xyz2ypd(cands[k].xyza.head<3>());
-        const double err = std::abs(wrap_rad(obs.yaw - cands[k].xyza[3]))
-                         + std::abs(wrap_rad(obs.ypd[0] - ypd_p[0]));
+    for (const auto& c : cands) {
+        const double err = armor_match_cost(obs, c.xyza);
         if (err < min_err) {
             min_err = err;
-            best_id = cands[k].id;
+            best_id = c.id;
         }
     }
     return best_id;
@@ -248,29 +270,15 @@ int ObjDecoupledImmUkf::match_single_armor(const ArmorObservation& obs) const {
 
 std::array<int, 2> ObjDecoupledImmUkf::match_two_armors(
     const ArmorObservation& obs0, const ArmorObservation& obs1) const {
-    struct Cand { double dist; int id; Eigen::Vector4d xyza; };
-    const auto list = armor_xyza_list();
-    std::vector<Cand> cands;
-    cands.reserve(list.size());
-    for (int i = 0; i < static_cast<int>(list.size()); ++i) {
-        cands.push_back({list[i].head<3>().norm(), i, list[i]});
-    }
-    std::sort(cands.begin(), cands.end(), [](const Cand& a, const Cand& b) {
-        return a.dist < b.dist;
-    });
-
-    const int n_top = std::min(3, static_cast<int>(cands.size()));
+    const auto cands = sorted_top_armors(armor_xyza_list());
+    const int n_top = static_cast<int>(cands.size());
     std::array<int, 2> best_pair = {cands[0].id, cands[std::min(1, n_top - 1)].id};
     double best_cost = std::numeric_limits<double>::max();
     for (int a = 0; a < n_top; ++a) {
-        const Eigen::Vector3d p0 = xyz2ypd(cands[a].xyza.head<3>());
-        const double e0 = std::abs(wrap_rad(obs0.yaw - cands[a].xyza[3]))
-                        + std::abs(wrap_rad(obs0.ypd[0] - p0[0]));
+        const double e0 = armor_match_cost(obs0, cands[a].xyza);
         for (int b = 0; b < n_top; ++b) {
             if (cands[b].id == cands[a].id) continue;
-            const Eigen::Vector3d p1 = xyz2ypd(cands[b].xyza.head<3>());
-            const double e1 = std::abs(wrap_rad(obs1.yaw - cands[b].xyza[3]))
-                            + std::abs(wrap_rad(obs1.ypd[0] - p1[0]));
+            const double e1 = armor_match_cost(obs1, cands[b].xyza);
             if (e0 + e1 < best_cost) {
                 best_cost = e0 + e1;
                 best_pair = {cands[a].id, cands[b].id};

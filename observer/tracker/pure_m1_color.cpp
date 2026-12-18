@@ -135,6 +135,11 @@ PureM1ArmorDetector::PureM1ArmorDetector(const std::string& config_path, bool de
         K_base_.p2 = dv.size() > 3 ? dv[3] : 0.0;
         K_base_.k3 = dv.size() > 4 ? dv[4] : 0.0;
     }
+    if (yaml["R_camera2gimbal"] && yaml["R_camera2gimbal"].size() == 9) {
+        const auto rv = yaml["R_camera2gimbal"].as<std::vector<double>>();
+        R_camera2gimbal_ = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>(rv.data());
+        has_cam2world_extrinsic_ = true;
+    }
     K_last_ = K_base_;
 
     const std::string corner_tag =

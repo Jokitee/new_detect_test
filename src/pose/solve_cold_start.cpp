@@ -282,8 +282,9 @@ PoseResult SparseEdgePoseSolver::solve_cold_start(const cv::Mat& gray,
     bool high_conf_lock = false;
     bool best_pos_yaw = false;
     bool best_neg_yaw = false;
+    bool has_distinct_pair = false;
     for (const auto& cand : edge_cands) {
-        if (high_conf_lock && best_pos_yaw && best_neg_yaw) break;
+        if (high_conf_lock && best_pos_yaw && best_neg_yaw && has_distinct_pair) break;
         cv::Matx33d R = cand.R;
         cv::Vec3d t = cand.t;
         double med = 0.0, frac = 0.0;
@@ -295,10 +296,17 @@ PoseResult SparseEdgePoseSolver::solve_cold_start(const cv::Mat& gray,
         if (has_prior) {
             sc -= prior_continuity_penalty(R, t, R_prior, t_prior, *pose_prior);
         }
+        for (const auto& prev : refined) {
+            if (rot_err_deg(R, prev.R) > 10.0) {
+                has_distinct_pair = true;
+                break;
+            }
+        }
         refined.push_back({R, t, sc, phot, med, frac});
         const double yaw = mat_yaw_deg(R);
-        if (yaw >= -3.0) best_pos_yaw = true;
-        if (yaw <= 3.0) best_neg_yaw = true;
+        if (yaw >= 3.0) best_pos_yaw = true;
+        else if (yaw <= -3.0) best_neg_yaw = true;
+        else { best_pos_yaw = true; best_neg_yaw = true; }
         if (frac >= 0.80 && med <= 0.45 && phot > 8.0) {
             high_conf_lock = true;
         }
@@ -341,6 +349,12 @@ PoseResult SparseEdgePoseSolver::solve_cold_start(const cv::Mat& gray,
     for (size_t i = 1; i < refined.size(); ++i) {
         if (rot_err_deg(best.R, refined[i].R) > 10.0) {
             res.mirror_gap = (best.phot - refined[i].phot) / std::max(std::abs(best.phot), 1.0);
+            res.has_alt = true;
+            res.alt_rvec = mat_to_rvec(refined[i].R);
+            res.alt_tvec = refined[i].t;
+            res.alt_edge_med_px = refined[i].med;
+            res.alt_edge_frac = refined[i].frac;
+            res.alt_phot_contrast = refined[i].phot;
             break;
         }
     }

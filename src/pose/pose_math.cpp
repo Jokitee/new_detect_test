@@ -295,7 +295,7 @@ double prior_continuity_penalty(const cv::Matx33d& R,
                                        const cv::Matx33d& R_prior,
                                        const cv::Vec3d& t_prior,
                                        const PosePrior& prior) {
-    const double r_deg = std::min(rot_err_deg(R, R_prior), 45.0);
+    const double r_deg = std::min(rot_err_deg(R, R_prior), 120.0);
     const double dt_mm = std::min(cv::norm(t - t_prior), 400.0);
     return std::max(0.0, prior.rot_pen_per_deg) * r_deg +
            std::max(0.0, prior.trans_pen_per_mm) * dt_mm;

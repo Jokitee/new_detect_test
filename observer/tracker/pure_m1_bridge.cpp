@@ -234,6 +234,19 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
     const auto t_m1_1 = std::chrono::steady_clock::now();
 
     const Eigen::Matrix3d R_armor_to_m1 = make_R_armor_to_m1();
+    const Eigen::Matrix3d R_cam2world = R_gimbal2world_ * R_camera2gimbal_;
+    auto pitch_roll_err_deg = [&](const cv::Vec3d& rv, double exp_pitch_deg) -> double {
+        cv::Mat rm_cv;
+        cv::Rodrigues(rv, rm_cv);
+        Eigen::Matrix3d R_m1_to_cam;
+        cv::cv2eigen(rm_cv, R_m1_to_cam);
+        const Eigen::Matrix3d R_a2w = R_cam2world * (R_m1_to_cam * R_armor_to_m1);
+        constexpr double kRad2Deg = 180.0 / 3.14159265358979323846;
+        const double pit = std::atan2(-R_a2w(2, 0), std::hypot(R_a2w(2, 1), R_a2w(2, 2))) * kRad2Deg;
+        const double rol = std::atan2(R_a2w(2, 1), R_a2w(2, 2)) * kRad2Deg;
+        return std::abs(pit - exp_pitch_deg) + 0.35 * std::abs(rol);
+    };
+
     int accepted = 0;
     int rejected = 0;
     std::vector<CachedPosePrior> next_cache;
@@ -241,7 +254,34 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
 
     for (size_t i = 0; i < dets.size(); ++i) {
         const auto& det = dets[i];
-        const auto& m1 = poses[i];
+        auto& m1 = poses[i];
+
+        auto_aim::ArmorName aname;
+        auto_aim::ArmorType atype;
+        auto_aim::ArmorPriority aprio;
+        map_class_to_armor(det.cls_id, det.cls_name, one_as_big_, aname, atype, aprio);
+
+        // Disambiguate planar IPPE mirror flips using physical armor pitch (+15 deg ground, -15 deg outpost)
+        if (m1.valid && m1.has_alt && has_cam2world_extrinsic_) {
+            const bool alt_fit_ok =
+                (m1.alt_edge_frac >= std::max(0.45, m1.edge_frac - 0.15)) &&
+                (m1.alt_edge_med_px <= std::max(1.8, m1.edge_med_px + 0.55)) &&
+                (m1.alt_phot_contrast >= 0.60 * std::max(m1.phot_contrast, 1.0));
+            if (alt_fit_ok) {
+                const double exp_pit = (aname == auto_aim::ArmorName::outpost) ? -15.0 : 15.0;
+                const double err0 = pitch_roll_err_deg(m1.rvec, exp_pit);
+                const double err1 = pitch_roll_err_deg(m1.alt_rvec, exp_pit);
+                if (err1 + 6.0 < err0) {
+                    std::swap(m1.rvec, m1.alt_rvec);
+                    std::swap(m1.tvec, m1.alt_tvec);
+                    std::swap(m1.edge_med_px, m1.alt_edge_med_px);
+                    std::swap(m1.edge_frac, m1.alt_edge_frac);
+                    std::swap(m1.phot_contrast, m1.alt_phot_contrast);
+                    m1.euler_yxz_deg = tav_pose::SparseEdgePoseSolver::rvec_to_euler_yxz_deg(m1.rvec);
+                    m1.mirror_gap = -m1.mirror_gap;
+                }
+            }
+        }
 
         const bool gate_pass = m1.valid &&
                                (!m1_gate_enable_ ||
@@ -269,11 +309,6 @@ std::list<SolvedArmor> PureM1ArmorDetector::detect(const cv::Mat& raw_bgr,
         const Eigen::Matrix3d R_armor2cam = R_m1_to_cam * R_armor_to_m1;
         const Eigen::Vector3d xyz_cam_m(
             m1.tvec[0] * 1e-3, m1.tvec[1] * 1e-3, m1.tvec[2] * 1e-3);
-
-        auto_aim::ArmorName aname;
-        auto_aim::ArmorType atype;
-        auto_aim::ArmorPriority aprio;
-        map_class_to_armor(det.cls_id, det.cls_name, one_as_big_, aname, atype, aprio);
 
         auto pts4 = project_armor_corners(xyz_cam_m, R_armor2cam, K_last_, atype);
         if (pts4.size() != 4) pts4 = make_fallback_box_corners(det.box, bgr.cols, bgr.rows);

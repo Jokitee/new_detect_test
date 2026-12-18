@@ -94,7 +94,7 @@ void Target::predict(double dt)
 {
 #if RM_CFG_ENABLE_G5_IMM_UKF
   if (imm_ukf_.has_value()) {
-    if (dt <= 0.06) {
+    if (dt <= 0.11) {
       imm_ukf_->predict(dt);
     } else {
       // Open-loop MMSE Singer+CV forward lead (e.g. Aimer flight-time iterations)
