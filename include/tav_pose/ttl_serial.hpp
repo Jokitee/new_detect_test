@@ -74,9 +74,9 @@ private:
     double filt_d_meas_ = 0.0;
 };
 
-/// POSIX Linux TTL UART interface for receiving gimbal feedback (`yaw  pitch *`)
-/// and transmitting relative aim rotation deltas (`r <yaw_deg> <pitch_deg> #`).
-/// Supports a dedicated 10ms (100Hz) closed-loop PID TX thread using the latest RX feedback.
+/// POSIX Linux USB-CDC virtual serial / TTL UART interface for receiving gimbal feedback
+/// (`yaw  pitch *`) and transmitting aim deltas (`r <yaw_deg> <pitch_deg> #`).
+/// Supports a dedicated closed-loop PID TX thread and DTR/RTS + disconnect detection.
 class TtlSerial {
 public:
     TtlSerial() = default;
@@ -85,16 +85,17 @@ public:
     TtlSerial(const TtlSerial&) = delete;
     TtlSerial& operator=(const TtlSerial&) = delete;
 
-    /// Opens the given device path (e.g. "/dev/ttyUSB0") at `baud` (default 115200).
+    /// Opens the given device path (e.g. "/dev/ttyACM0", "/dev/gimbal") at `baud`.
     /// Returns false without throwing if the device cannot be opened.
     bool open(const std::string& device_path, int baud = 115200, std::string* err_out = nullptr);
 
-    /// Probes common Linux USB/UART paths (/dev/ttyUSB0, /dev/ttyACM0, /dev/ttyAMA0).
+    /// Probes USB-CDC virtual serial first (/dev/gimbal, /dev/ttyACM*), then TTL UART (/dev/ttyUSB*, /dev/ttyAMA0).
     bool open_auto(int baud = 115200);
 
     void close();
 
     bool is_open() const noexcept { return fd_.load() >= 0; }
+    bool is_link_lost() const noexcept { return link_lost_.load(); }
     const std::string& device_path() const noexcept { return device_path_; }
     int baud() const noexcept { return baud_; }
 
@@ -128,6 +129,7 @@ private:
 
     std::atomic<int> fd_{-1};
     std::atomic<bool> running_{false};
+    std::atomic<bool> link_lost_{false};
     std::thread rx_thread_;
 
     std::atomic<bool> tx_running_{false};

@@ -27,8 +27,57 @@ std::string to_lower_copy(std::string s) {
 ControlNode::ControlNode(tools::cfg::CameraConfig cam_cfg, tools::cfg::RuntimeConfig rt_cfg)
     : cam_cfg_(std::move(cam_cfg)), rt_cfg_(std::move(rt_cfg)) {}
 
+bool ControlNode::try_open_serial(bool log_on_fail) {
+    if (auto_serial_) {
+        if (serial_.open_auto(rt_cfg_.serial_baud)) {
+            serial_.start_pid_tx_loop(rt_cfg_.serial_pid);
+            RM_INFO("ControlNode", "Connected USB-CDC/TTL serial device=" + serial_.device_path());
+            return true;
+        }
+        if (log_on_fail) {
+            RM_WARN("ControlNode",
+                    "TTL serial auto-probe found no device; running in vision-only mode");
+        }
+        return false;
+    }
+
+    std::string err;
+    if (serial_.open(rt_cfg_.serial_device, rt_cfg_.serial_baud, &err)) {
+        serial_.start_pid_tx_loop(rt_cfg_.serial_pid);
+        RM_INFO("ControlNode", "Connected serial device=" + serial_.device_path());
+        return true;
+    }
+    if (log_on_fail) {
+        RM_WARN_DETAIL("ControlNode",
+                       "Failed to open configured TTL serial device; running in vision-only mode",
+                       rt_cfg_.serial_device + ": " + err);
+    }
+    return false;
+}
+
+void ControlNode::ensure_serial_connected() {
+    if (!serial_enabled_) return;
+    if (serial_.is_open() && !serial_.is_link_lost()) return;
+
+    const TimePoint now = std::chrono::steady_clock::now();
+    if (last_reconnect_attempt_ != TimePoint{} &&
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - last_reconnect_attempt_).count() < 1000) {
+        return;
+    }
+    last_reconnect_attempt_ = now;
+    if (serial_.is_link_lost()) {
+        RM_WARN_THROTTLED("ControlNode", "Serial link lost; attempting reconnect", 2000);
+        serial_.close();
+    }
+    try_open_serial(false);
+}
+
 bool ControlNode::init() {
     ready_ = true;  // 即使无串口硬件，视觉闭环仍可降级为纯视觉模式运行
+    serial_enabled_ = false;
+    auto_serial_ = false;
+    last_reconnect_attempt_ = TimePoint{};
+
     if (rt_cfg_.enable_serial == 0) {
         return true;
     }
@@ -38,30 +87,16 @@ bool ControlNode::init() {
         return true;
     }
 
-    if (low == "auto") {
-        if (cam_cfg_.input_mode == 0) {
-            if (!serial_.open_auto(rt_cfg_.serial_baud)) {
-                RM_WARN("ControlNode",
-                           "TTL serial auto-probe found no device; running in vision-only mode");
-            }
-        }
-    } else {
-        std::string err;
-        if (!serial_.open(rt_cfg_.serial_device, rt_cfg_.serial_baud, &err)) {
-            RM_WARN_DETAIL("ControlNode",
-                              "Failed to open configured TTL serial device; running in vision-only mode",
-                              rt_cfg_.serial_device + ": " + err);
-        }
-    }
-
-    if (serial_.is_open()) {
-        serial_.start_pid_tx_loop(rt_cfg_.serial_pid);
-    }
+    serial_enabled_ = true;
+    auto_serial_ = (low == "auto");
+    try_open_serial(true);
+    last_reconnect_attempt_ = std::chrono::steady_clock::now();
     return true;
 }
 
 void ControlNode::shutdown() {
     serial_.close();
+    serial_enabled_ = false;
     ready_ = false;
 }
 
@@ -139,7 +174,8 @@ AimCommandMsg ControlNode::compute_direct_aim(const PoseArrayMsg& poses) const {
 }
 
 void ControlNode::dispatch_command(const AimCommandMsg& cmd) {
-    if (!serial_.is_open()) {
+    ensure_serial_connected();
+    if (!serial_.is_open() || serial_.is_link_lost()) {
         return;
     }
     tav_pose::SerialAimTarget tgt;

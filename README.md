@@ -106,9 +106,10 @@ ros2 run rm_vision_nodes rm_vision_node
 
 ---
 
-## TTL 串口通信与外参约定
+## USB 虚拟串口 / TTL 串口通信与外参约定
 
-* **波特率**：`115200 8N1`，默认 `serial_device: "auto"` 自动探测 `/dev/ttyUSB0`、`/dev/ttyACM0`、`/dev/ttyAMA0`；未接串口时自动输出 Warning 并降级纯视觉运行。
+* **USB-CDC 虚拟串口适配**：默认 `serial_device: "auto"` 优先自动探测 `/dev/gimbal`、`/dev/ttyACM0..N`（USB-CDC 虚拟串口），再回退探测 `/dev/ttyUSB*` 与 `/dev/ttyAMA0`；支持离线视频/静态图联调、自动置高 `DTR/RTS` 流控位以及断线热插拔重连（未接串口时仍自动降级纯视觉运行）。
+* **参数**：波特率默认 `115200 8N1`（USB 虚拟串口下自动生效）。
 * **TX 发送格式**（50 Hz 闭环 PID）：`r <dyaw_deg> <dpitch_deg> #`（偏航左正右负，俯仰下正上负）。
 * **RX 接收格式**（云台世界系姿态角）：`yaw  pitch *`。
 * **外参标定**（FLU 坐标系，`+X` 前、`+Y` 左、`+Z` 上，配置位于 `config/camera_config.yaml`）：

@@ -41,14 +41,22 @@ public:
     tav_pose::GimbalFeedback latest_feedback() const;
     tav_pose::GimbalFeedback feedback_at(TimePoint t) const;
     tav_pose::SerialTxStatus latest_tx_status() const;
-    bool serial_open() const noexcept { return serial_.is_open(); }
+    bool serial_open() const noexcept { return serial_.is_open() && !serial_.is_link_lost(); }
     std::string serial_device() const { return serial_.device_path(); }
 
+    bool serial_enabled() const noexcept { return serial_enabled_; }
+
 private:
+    bool try_open_serial(bool log_on_fail);
+    void ensure_serial_connected();
+
     tools::cfg::CameraConfig cam_cfg_;
     tools::cfg::RuntimeConfig rt_cfg_;
     tav_pose::TtlSerial serial_;
     bool ready_ = false;
+    bool serial_enabled_ = false;
+    bool auto_serial_ = false;
+    TimePoint last_reconnect_attempt_{};
 };
 
 }  // namespace rm::ros

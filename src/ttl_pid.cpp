@@ -134,7 +134,7 @@ void TtlSerial::tx_pid_loop() {
     double filt_world_pitch_deg = 0.0;
     std::chrono::steady_clock::time_point last_sp_time{};
 
-    while (tx_running_.load() && running_.load() && is_open()) {
+    while (tx_running_.load() && running_.load() && !link_lost_.load() && is_open()) {
         std::this_thread::sleep_until(next_tick);
         if (!tx_running_.load() || !running_.load() || !is_open()) break;
 

@@ -7,10 +7,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <vector>
 
 #ifdef __linux__
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/ioctl.h>
 #include <termios.h>
 #include <unistd.h>
 #endif
@@ -78,6 +81,7 @@ bool TtlSerial::open(const std::string& device_path, int baud, std::string* err_
     tty.c_cflag &= ~PARENB;
     tty.c_cflag &= ~CSTOPB;
     tty.c_cflag &= ~CSIZE;
+    tty.c_cflag &= ~HUPCL;
     tty.c_cflag |= CS8;
 #ifdef CRTSCTS
     tty.c_cflag &= ~CRTSCTS;
@@ -94,6 +98,20 @@ bool TtlSerial::open(const std::string& device_path, int baud, std::string* err_
         return false;
     }
     ::tcflush(fd, TCIOFLUSH);
+
+#ifdef TIOCMBIS
+    // Assert DTR/RTS so STM32 / USB-CDC virtual serial endpoints enable bidirectional data flow.
+    int modem_bits = 0;
+#ifdef TIOCM_DTR
+    modem_bits |= TIOCM_DTR;
+#endif
+#ifdef TIOCM_RTS
+    modem_bits |= TIOCM_RTS;
+#endif
+    if (modem_bits != 0) {
+        (void)::ioctl(fd, TIOCMBIS, &modem_bits);
+    }
+#endif
 
     device_path_ = device_path;
     baud_ = baud;
@@ -113,6 +131,7 @@ bool TtlSerial::open(const std::string& device_path, int baud, std::string* err_
     }
     pid_yaw_.reset();
     pid_pitch_.reset();
+    link_lost_.store(false);
     fd_.store(fd);
     running_.store(true);
     rx_thread_ = std::thread(&TtlSerial::rx_loop, this);
@@ -121,14 +140,37 @@ bool TtlSerial::open(const std::string& device_path, int baud, std::string* err_
 }
 
 bool TtlSerial::open_auto(int baud) {
-    static const char* kCandidates[] = {
-        "/dev/ttyUSB0",
-        "/dev/ttyUSB1",
+    // Prioritize USB-CDC virtual serial ports (/dev/gimbal, /dev/ttyACM*) before TTL UARTs.
+    std::vector<std::string> candidates = {
+        "/dev/gimbal",
         "/dev/ttyACM0",
         "/dev/ttyACM1",
-        "/dev/ttyAMA0",
+        "/dev/ttyACM2",
+        "/dev/ttyACM3",
     };
-    for (const char* dev : kCandidates) {
+
+#ifdef __linux__
+    std::error_code ec;
+    std::vector<std::string> extra_acm;
+    for (const auto& entry : std::filesystem::directory_iterator(
+             "/dev", std::filesystem::directory_options::skip_permission_denied, ec)) {
+        const std::string name = entry.path().filename().string();
+        if (name.rfind("ttyACM", 0) == 0) {
+            const std::string full = entry.path().string();
+            if (std::find(candidates.begin(), candidates.end(), full) == candidates.end()) {
+                extra_acm.push_back(full);
+            }
+        }
+    }
+    std::sort(extra_acm.begin(), extra_acm.end());
+    candidates.insert(candidates.end(), extra_acm.begin(), extra_acm.end());
+#endif
+
+    candidates.push_back("/dev/ttyUSB0");
+    candidates.push_back("/dev/ttyUSB1");
+    candidates.push_back("/dev/ttyAMA0");
+
+    for (const auto& dev : candidates) {
         if (open(dev, baud, nullptr)) {
             return true;
         }
@@ -143,6 +185,7 @@ void TtlSerial::close() {
     if (rx_thread_.joinable()) {
         rx_thread_.join();
     }
+    link_lost_.store(false);
 #ifdef __linux__
     if (fd >= 0) {
         ::close(fd);
@@ -159,7 +202,7 @@ bool TtlSerial::send_aim_delta(double dyaw_deg, double dpitch_deg, bool append_n
     return false;
 #else
     const int fd = fd_.load();
-    if (fd < 0) return false;
+    if (fd < 0 || link_lost_.load()) return false;
 
     char msg[64];
     const int n = std::snprintf(
@@ -180,6 +223,9 @@ bool TtlSerial::send_aim_delta(double dyaw_deg, double dpitch_deg, bool append_n
             struct pollfd pfd {fd, POLLOUT, 0};
             if (::poll(&pfd, 1, 5) <= 0) break;
             continue;
+        }
+        if (errno == EIO || errno == ENODEV || errno == ENXIO || errno == EPIPE || errno == EBADF) {
+            link_lost_.store(true);
         }
         return false;
     }
@@ -303,12 +349,19 @@ void TtlSerial::rx_loop() {
             break;
         }
         if (rc == 0) continue;
-        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) break;
+        if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            link_lost_.store(true);
+            break;
+        }
         if (pfd.revents & POLLIN) {
             const ssize_t n = ::read(fd, buf, sizeof(buf));
             if (n > 0) {
                 process_rx_bytes(buf, static_cast<size_t>(n));
-            } else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            } else if (n == 0) {
+                link_lost_.store(true);
+                break;
+            } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+                link_lost_.store(true);
                 break;
             }
         }

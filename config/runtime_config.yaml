@@ -74,9 +74,9 @@ R_pitch: [1]                    # 规划器俯仰控制权重
 
 
 # ==================== 五、串口与 50Hz 闭环 PID ====================
-enable_serial: 1                # TTL 串口通信开关
-serial_device: "auto"           # 串口设备名，auto自动探测
-serial_baud: 115200             # 串口波特率
+enable_serial: 1                # 串口通信开关（USB-CDC虚拟串口/TTL通用）
+serial_device: "auto"           # 串口设备，auto优先探测/dev/gimbal及/dev/ttyACM*
+serial_baud: 115200             # 串口波特率（USB虚拟串口可填115200）
 serial_append_newline: 0        # 包尾追加换行符开关
 serial_zero_on_lost: 0          # 丢失目标发归零包开关
 serial_period_ms: 20            # PID 发送周期，单位毫秒

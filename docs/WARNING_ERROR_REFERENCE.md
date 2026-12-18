@@ -84,8 +84,9 @@
 | `WARNING: PoseNode + Failed to load RoiCornerPrior; fallback to cold-start M1` | 角点网络加载失败，降级纯冷启动 M1 | 检查模型完整性或 GPU 开关 |
 | `WARNING: PoseNode + Pose solve skipped because node is not initialized` | 未初始化跳过解算 | 检查启动日志 |
 | `WARNING: PoseNode + Detection class ID out of template range` | 检测类别 ID 越界，跳过该框 | 核对检测模型与 `templates.csv` 类别一致性 |
-| `WARNING: ControlNode + TTL serial auto-probe found no device; running in vision-only mode` | 自动探测未发现串口，纯视觉运行 | 检查 USB-TTL 连接与 `dialout` 组权限 |
+| `WARNING: ControlNode + TTL serial auto-probe found no device; running in vision-only mode` | 自动探测未发现串口，纯视觉运行 | 检查 USB-CDC `/dev/ttyACM*` 连接与 `dialout` 组权限 |
 | `WARNING: ControlNode + Failed to open configured TTL serial device; running in vision-only mode` | 指定串口打开失败，纯视觉运行 | 检查设备路径与权限 |
+| `WARNING: ControlNode + Serial link lost; attempting reconnect` | USB 虚拟串口断开或板端重启，触发每秒自动重连 | 检查 USB 线稳定性 |
 | `WARNING: ControlNode + Target depth behind muzzle plane in direct aim` | 直瞄外参补偿后目标深度 $\le 50\text{ mm}$ | 核对相机与枪口外参符号 |
 | `WARNING: ControlNode + Non-finite direct aim angle computed` | 直瞄出现 `NaN`/`Inf`，丢弃本帧发包 | 检查位姿与外参数值 |
 | `WARNING: VisualizerNode + No DISPLAY/WAYLAND_DISPLAY detected; auto-disabling GUI window` | 无桌面环境，自动关闭窗口防止崩溃 | SSH 无头模式建议把 `enable_window` 设 `0` |
@@ -109,10 +110,11 @@
 
 ---
 
-## 三、INFO 运行提示语录表（3 项）
+## 三、INFO 运行提示语录表（4 项）
 
 | Info 完整语录 | 触发时机 |
 | :--- | :--- |
+| `INFO: ControlNode + Connected USB-CDC/TTL serial device=<path>` | 启动或断线重连后成功打开串口 |
 | `INFO: Aimer + Loaded shoot mode offsets` | 成功加载可选多射击模式偏置 |
 | `INFO: PureM1Bridge + model=<path> det=<backend> corner=<tag>` | Pure-M1 桥接器初始化完成并打印当前推理后端 |
 | `INFO: Pipeline + Shutdown cleanly \| warnings=<N> errors=<M>` | 主程序优雅退出并汇总本次运行累计告警与错误数 |
